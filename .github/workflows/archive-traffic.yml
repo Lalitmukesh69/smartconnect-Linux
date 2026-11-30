@@ -1,0 +1,80 @@
+name: Archive GitHub Traffic
+
+on:
+  schedule:
+    # Daily at 02:17 UTC (off the top of the hour to avoid scheduler contention)
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: archive-traffic
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout default branch scripts
+        uses: actions/checkout@v4
+        with:
+          path: main-repo
+
+      - name: Prepare traffic-data branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          REPO_URL="https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH_B64="$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)"
+          AUTH_HEADER="AUTHORIZATION: basic ${AUTH_B64}"
+
+          set +e
+          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" \
+            ls-remote --exit-code --heads "${REPO_URL}" traffic-data >/dev/null 2>&1
+          rc=$?
+          set -e
+
+          if [ "${rc}" -eq 0 ]; then
+            git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" \
+              clone --branch traffic-data --single-branch --depth 1 "${REPO_URL}" traffic-repo
+          elif [ "${rc}" -eq 2 ]; then
+            mkdir -p traffic-repo
+            git -C traffic-repo init -b traffic-data
+            git -C traffic-repo remote add origin "${REPO_URL}"
+          else
+            echo "Error: failed to inspect remote branch traffic-data (git ls-remote exited ${rc})" >&2
+            exit 1
+          fi
+
+      - name: Fetch and archive traffic metrics
+        env:
+          TRAFFIC_PAT: ${{ secrets.TRAFFIC_PAT }}
+        run: |
+          python3 main-repo/.github/scripts/archive_traffic.py \
+            --repo "${GITHUB_REPOSITORY}" \
+            --output-dir traffic-repo \
+            --write-step-summary
+
+      - name: Commit and push updated traffic archive
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd traffic-repo
+
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "No changes to traffic archive."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(traffic): archive metrics for $(date -u +%Y-%m-%d)"
+
+          AUTH_B64="$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" \
+            push origin traffic-data
