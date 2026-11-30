@@ -14,6 +14,10 @@ Connect a Motorola phone to a Linux desktop using the stock Motorola Smart Conne
 
 </div>
 
+<p align="center">
+  <img src="docs/media/demo.webp" width="840" alt="Smart Connect for Linux walkthrough: Phone telemetry, Apps, Display, Files, Notifications, Command Palette, and app streaming">
+</p>
+
 Smart Connect for Linux pairs directly with the stock Motorola Smart Connect app (formerly Ready For) over local Wi-Fi and Bluetooth. Your phone sees your Linux PC the same way it sees a Windows PC running Motorola's companion app.
 
 See the [installation website](https://lalitmukesh69.github.io/smartconnect-linux-but-better/) for Fedora, Ubuntu, Debian, and Arch Linux commands and copyable install prompts.
