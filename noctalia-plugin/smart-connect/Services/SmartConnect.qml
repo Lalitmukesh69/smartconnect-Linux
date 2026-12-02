@@ -207,6 +207,7 @@ QtObject {
   // A "connect the phone first" (or any earlier error) is moot once the phone is back.
   onConnectedChanged: if (connected) {
     displayError = "";
+    webcamError = "";
     if (filesStatus === "Connect the phone first") filesStatus = "";
   }
 
@@ -442,6 +443,221 @@ QtObject {
       root.displayRestart = false;
       root.startDisplay(root.displayRestartBinary);
     }
+  }
+
+  // ── Phone webcam: smartconnect-webcam exposes the phone's camera as v4l2loopback or PipeWire ──
+  readonly property string defaultWebcamBinary: "smartconnect-webcam"
+  readonly property string webcamConfigPath: configHome + "/smartconnect-linux/webcam.json"
+  readonly property string webcamLogPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/smartconnect-webcam.log"
+  readonly property string webcamDaemonLogPath: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/smartconnectd/smartconnect-webcam.log"
+  readonly property var webcamDefaults: ({ quality: "high", output: "auto", device: null })
+  property var webcamConfig: webcamDefaults
+  property var webcamSessions: []
+  readonly property bool webcamRunning: webcamSessions.length > 0
+  property string webcamBusy: ""
+  property double webcamBusySince: 0
+  property string webcamError: ""
+  property var webcamLog: ({})
+  property var webcamDaemonLog: ({})
+  property string webcamProgram: "smartconnect-webcam"
+  property bool webcamWatch: false
+  property string webcamPendingAction: ""
+  property string webcamPendingBinary: ""
+
+  readonly property var webcamActiveLog: {
+    if (webcamLog.pid !== undefined && webcamSessions.some(s => s.pid === webcamLog.pid)) return webcamLog;
+    if (webcamSessions.some(s => s.answer)) return webcamDaemonLog;
+    return ({});
+  }
+  readonly property string webcamStatus: {
+    if (webcamError !== "") return webcamError;
+    if (webcamBusy === "stop") return "Webcam: Stopping…";
+    if (webcamRunning) {
+      const l = webcamActiveLog;
+      if (l.error) return "Webcam: " + l.error;
+      if (l.streaming) {
+        const cam = l.facing ? (" · " + l.facing + " camera") : "";
+        return "Webcam: Streaming" + (l.target ? " → " + l.target : "") + cam;
+      }
+      return "Webcam: Connecting…";
+    }
+    if (webcamBusy === "start") return "Webcam: Starting…";
+    return "";
+  }
+  readonly property bool webcamStatusIsError: webcamError !== "" || (webcamRunning && !!webcamActiveLog.error)
+
+  function parseWebcamConfig(text: string): var {
+    let c = {};
+    try { c = JSON.parse(text) || {}; } catch (e) { c = {}; }
+    const q = ["low", "medium", "high", "max"].indexOf(c.quality) >= 0 ? c.quality : webcamDefaults.quality;
+    const o = ["auto", "v4l2", "pipewire"].indexOf(c.output) >= 0 ? c.output : webcamDefaults.output;
+    const d = (typeof c.device === "string" && c.device.trim() !== "") ? c.device.trim() : null;
+    return { quality: q, output: o, device: d };
+  }
+
+  function saveWebcamConfig(changes: var): void {
+    const c = Object.assign({}, webcamConfig, changes);
+    webcamConfig = c;
+    const json = JSON.stringify({ quality: c.quality, output: c.output, device: c.device }, null, 2);
+    Quickshell.execDetached(["sh", "-c", 'mkdir -p "$(dirname "$1")" && printf "%s\\n" "$2" > "$1.tmp" && mv "$1.tmp" "$1"',
+                             "sh", webcamConfigPath, json]);
+  }
+
+  function refreshWebcamConfig(): void {
+    webcamConfigFile.reload();
+  }
+
+  function cycleWebcamQuality(): void {
+    const list = ["low", "medium", "high", "max"];
+    const idx = list.indexOf(webcamConfig.quality);
+    saveWebcamConfig({ quality: list[(idx + 1) % list.length] });
+  }
+
+  function startWebcam(binary: string): void {
+    if (webcamRunning || webcamBusy !== "") return;
+    if (!connected) {
+      webcamError = "Connect the phone first";
+      return;
+    }
+    webcamError = "";
+    const bin = expandHome((binary || "").trim() || defaultWebcamBinary);
+    webcamProgram = bin.split("/").pop();
+    const args = ["--quality", webcamConfig.quality, "--output", webcamConfig.output];
+    if (webcamConfig.output !== "pipewire" && webcamConfig.device) args.push("--device", webcamConfig.device);
+    Quickshell.execDetached(["sh", "-c", 'exec >"$1" 2>&1; echo "pid $$"; shift; exec "$@"', "sh", webcamLogPath, bin].concat(args));
+    webcamBusy = "start";
+    webcamBusySince = Date.now();
+    checkWebcam();
+  }
+
+  function stopWebcam(): void {
+    if (webcamSessions.length === 0) return;
+    webcamError = "";
+    Quickshell.execDetached(["kill", "-TERM"].concat(webcamSessions.map(s => String(s.pid))));
+    webcamBusy = "stop";
+    webcamBusySince = Date.now();
+    checkWebcam();
+  }
+
+  function switchWebcamCamera(binary: string): void {
+    const bin = expandHome((binary || "").trim() || defaultWebcamBinary);
+    Quickshell.execDetached([bin, "--switch-camera"]);
+  }
+
+  function toggleWebcamTorch(binary: string): void {
+    const bin = expandHome((binary || "").trim() || defaultWebcamBinary);
+    Quickshell.execDetached([bin, "--torch"]);
+  }
+
+  function webcamCommand(action: string, binary: string): void {
+    if (action === "switch") return switchWebcamCamera(binary);
+    if (action === "torch") return toggleWebcamTorch(binary);
+    webcamPendingAction = action;
+    webcamPendingBinary = binary || "";
+    if ((binary || "").trim() !== "") webcamProgram = expandHome(binary.trim()).split("/").pop();
+    checkWebcam();
+  }
+
+  function runWebcamAction(action: string, binary: string): void {
+    if (action === "stop") return stopWebcam();
+    if (action === "start") return startWebcam(binary);
+    if (webcamRunning) stopWebcam();
+    else startWebcam(binary);
+  }
+
+  function checkWebcam(): void {
+    webcamLogFile.reload();
+    webcamDaemonLogFile.reload();
+    if (webcamCheck.running) return;
+    webcamCheck.command = ["pgrep", "-a", "-x", webcamProgram.substring(0, 15)];
+    webcamCheck.running = true;
+  }
+
+  function applyWebcamSessions(text: string): void {
+    const sessions = [];
+    for (const line of text.split("\n")) {
+      const m = /^(\d+) (.*)$/.exec(line.trim());
+      if (!m) continue;
+      const argv = m[2].split(" ");
+      if (!argv.slice(0, 2).some(a => a.split("/").pop() === webcamProgram)) continue;
+      sessions.push({
+        pid: parseInt(m[1], 10),
+        answer: (" " + m[2] + " ").indexOf(" --answer ") >= 0
+      });
+    }
+    webcamSessions = sessions;
+    const age = Date.now() - webcamBusySince;
+    if (webcamBusy === "start" && (sessions.length > 0 || age > 5000)) webcamBusy = "";
+    if (webcamBusy === "stop" && (sessions.length === 0 || age > 8000)) {
+      if (sessions.length > 0) webcamError = "The webcam did not stop; try again";
+      webcamBusy = "";
+    }
+    if (webcamPendingAction !== "") {
+      const action = webcamPendingAction;
+      webcamPendingAction = "";
+      runWebcamAction(action, webcamPendingBinary);
+    }
+  }
+
+  function parseWebcamLog(text: string, hasHeader: bool): var {
+    const lines = text.split("\n");
+    let pid = undefined;
+    let start = 0;
+    if (hasHeader) {
+      const head = /^pid (\d+)$/.exec((lines[0] || "").trim());
+      if (!head) return ({});
+      pid = parseInt(head[1], 10);
+      start = 1;
+    }
+    const s = { pid: pid, target: "", streaming: false, facing: "", error: "" };
+    for (let i = start; i < lines.length; i++) {
+      const l = lines[i].trim();
+      let r;
+      if ((r = /^output: (.*)$/.exec(l))) s.target = r[1];
+      else if ((r = /^writing frames to (.*)$/.exec(l))) s.target = r[1];
+      else if (l === "ICE: Connected" || l === "first decoded frame") { s.streaming = true; s.error = ""; }
+      else if ((r = /^camera: (front|back)/.exec(l))) s.facing = r[1];
+      else if ((r = /^phone error \d+.*?: (.*)$/.exec(l))) s.error = r[1];
+      else if ((r = /^Error: (.*)$/.exec(l))) s.error = r[1];
+      else if ((r = /^pipeline error: (.*)$/.exec(l))) s.error = r[1];
+    }
+    return s;
+  }
+
+  property Process webcamCheck: Process {
+    stdout: StdioCollector {
+      onStreamFinished: root.applyWebcamSessions(text)
+    }
+  }
+
+  property FileView webcamConfigFile: FileView {
+    path: root.webcamConfigPath
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.webcamConfig = root.parseWebcamConfig(text())
+  }
+
+  property FileView webcamLogFile: FileView {
+    path: root.webcamLogPath
+    printErrors: false
+    onLoaded: root.webcamLog = root.parseWebcamLog(text(), true)
+    onLoadFailed: root.webcamLog = ({})
+  }
+
+  property FileView webcamDaemonLogFile: FileView {
+    path: root.webcamDaemonLogPath
+    printErrors: false
+    onLoaded: root.webcamDaemonLog = root.parseWebcamLog(text(), false)
+    onLoadFailed: root.webcamDaemonLog = ({})
+  }
+
+  property Timer webcamTimer: Timer {
+    interval: root.webcamBusy !== "" ? 500 : (root.webcamWatch ? 1500 : 4000)
+    repeat: true
+    running: root.webcamBusy !== "" || root.webcamRunning || root.webcamWatch
+    triggeredOnStart: true
+    onTriggered: root.checkWebcam()
   }
 
   // ── Phone files: smartconnect-files mounts the phone's storage as a read-only FUSE folder ──

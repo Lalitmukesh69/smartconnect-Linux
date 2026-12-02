@@ -28,5 +28,10 @@ Item {
       const known = ["toggle", "start", "stop", "extend", "duplicate"];
       SmartConnect.displayCommand(known.indexOf(action) >= 0 ? action : "toggle", pluginApi?.pluginSettings?.displayBinary ?? "");
     }
+    // Phone webcam: toggle, start, stop, switch, torch.
+    function webcam(action: string) {
+      const known = ["toggle", "start", "stop", "switch", "torch"];
+      SmartConnect.webcamCommand(known.indexOf(action) >= 0 ? action : "toggle", pluginApi?.pluginSettings?.webcamBinary ?? "");
+    }
   }
 }

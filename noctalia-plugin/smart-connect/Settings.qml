@@ -10,6 +10,7 @@ ColumnLayout {
   property bool hideWhenDisconnected: pluginApi?.pluginSettings?.hideWhenDisconnected ?? false
   property string mirrorBinary: pluginApi?.pluginSettings?.mirrorBinary ?? SmartConnect.defaultMirrorBinary
   property string displayBinary: pluginApi?.pluginSettings?.displayBinary ?? SmartConnect.defaultDisplayBinary
+  property string webcamBinary: pluginApi?.pluginSettings?.webcamBinary ?? SmartConnect.defaultWebcamBinary
   property string filesBinary: pluginApi?.pluginSettings?.filesBinary ?? SmartConnect.defaultFilesBinary
   property string filesDir: pluginApi?.pluginSettings?.filesDir ?? SmartConnect.defaultFilesDir
 
@@ -22,10 +23,15 @@ ColumnLayout {
   property bool displayAudio: SmartConnect.displayConfig.audio
   property bool displayFollowRotation: SmartConnect.displayConfig.followRotation
 
+  // Phone webcam: kept in webcam.json (shared with the GTK app and smartconnect-webcam).
+  property string webcamQuality: SmartConnect.webcamConfig.quality
+  property string webcamOutput: SmartConnect.webcamConfig.output
+
   spacing: Style.marginL
 
   Component.onCompleted: {
     SmartConnect.refreshDisplayConfig();
+    SmartConnect.refreshWebcamConfig();
     SmartConnect.loadMuted();
   }
 
@@ -122,6 +128,46 @@ ColumnLayout {
   }
 
   NHeader {
+    label: "Phone webcam"
+    description: "Use the phone's camera as a Linux webcam (1280×720 @ 30 fps). Shared with the GTK app and the phone's Webcam tile."
+  }
+
+  NComboBox {
+    Layout.fillWidth: true
+    label: "Quality"
+    description: "Maximum encoder bitrate on the phone"
+    model: [
+      { key: "low", name: "Low · 1.5 Mbit/s" },
+      { key: "medium", name: "Medium · 4 Mbit/s" },
+      { key: "high", name: "High · 8 Mbit/s" },
+      { key: "max", name: "Max · 15 Mbit/s" }
+    ]
+    currentKey: root.webcamQuality
+    onSelected: key => root.webcamQuality = key
+  }
+
+  NComboBox {
+    Layout.fillWidth: true
+    label: "Output backend"
+    description: "v4l2loopback works in every app; PipeWire works on Wayland/niri without kernel modules"
+    model: [
+      { key: "auto", name: "Automatic (v4l2loopback, else PipeWire)" },
+      { key: "v4l2", name: "v4l2loopback (/dev/video*)" },
+      { key: "pipewire", name: "PipeWire camera node" }
+    ]
+    currentKey: root.webcamOutput
+    onSelected: key => root.webcamOutput = key
+  }
+
+  NTextInput {
+    Layout.fillWidth: true
+    label: "Phone webcam helper"
+    description: "smartconnect-webcam, looked up on PATH, or a full path to it (~ is expanded)"
+    text: root.webcamBinary
+    onTextChanged: root.webcamBinary = text
+  }
+
+  NHeader {
     label: "Phone files"
     description: "Mount the phone's storage as a read-only folder (from the panel's Phone files tile)."
   }
@@ -191,6 +237,7 @@ ColumnLayout {
     pluginApi.pluginSettings.hideWhenDisconnected = root.hideWhenDisconnected;
     pluginApi.pluginSettings.mirrorBinary = root.mirrorBinary;
     pluginApi.pluginSettings.displayBinary = root.displayBinary;
+    pluginApi.pluginSettings.webcamBinary = root.webcamBinary;
     pluginApi.pluginSettings.filesBinary = root.filesBinary;
     pluginApi.pluginSettings.filesDir = root.filesDir;
     pluginApi.saveSettings();
@@ -204,5 +251,8 @@ ColumnLayout {
       followRotation: root.displayFollowRotation
     };
     if (Object.keys(changes).some(k => changes[k] !== c[k])) SmartConnect.saveDisplayConfig(changes);
+    const w = SmartConnect.webcamConfig;
+    const wChanges = { quality: root.webcamQuality, output: root.webcamOutput };
+    if (Object.keys(wChanges).some(k => wChanges[k] !== w[k])) SmartConnect.saveWebcamConfig(wChanges);
   }
 }

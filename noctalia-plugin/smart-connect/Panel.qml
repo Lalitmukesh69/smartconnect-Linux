@@ -19,20 +19,33 @@ Item {
 
   property string crossEdge: pluginApi?.pluginSettings?.crossEdge ?? "right"
   readonly property string displayBinary: pluginApi?.pluginSettings?.displayBinary ?? ""
+  readonly property string webcamBinary: pluginApi?.pluginSettings?.webcamBinary ?? ""
   readonly property string filesBinary: pluginApi?.pluginSettings?.filesBinary ?? ""
   readonly property string filesDir: pluginApi?.pluginSettings?.filesDir ?? ""
   // User-facing folder (keeps a leading ~); blank settings fall back to ~/Phone.
   readonly property string filesDirLabel: (filesDir || "").trim() || "~/Phone"
 
-  // The panel exists only while open: keep the phone-display state fresh meanwhile.
+  // The panel exists only while open: keep the phone-display and webcam state fresh meanwhile.
   Component.onCompleted: {
     SmartConnect.displayWatch = true;
+    SmartConnect.webcamWatch = true;
     SmartConnect.refreshDisplayConfig();
+    SmartConnect.refreshWebcamConfig();
     SmartConnect.loadMuted();
     // Adopt a live mount at the files folder, or clear a stale one, before showing the tile.
     SmartConnect.syncFiles(root.filesBinary, root.filesDirLabel);
   }
-  Component.onDestruction: SmartConnect.displayWatch = false
+  Component.onDestruction: {
+    SmartConnect.displayWatch = false;
+    SmartConnect.webcamWatch = false;
+  }
+
+  readonly property string webcamQualityLabel: ({
+    low: "Low · 1.5 Mbps",
+    medium: "Medium · 4 Mbps",
+    high: "High · 8 Mbps",
+    max: "Max · 15 Mbps"
+  })[SmartConnect.webcamConfig.quality] || "High · 8 Mbps"
 
   function signalText(level) {
     if (level === undefined || level === null) return "—";
@@ -438,13 +451,11 @@ Item {
           onActivated: SmartConnect.connected ? SmartConnect.disconnectPhone() : SmartConnect.connectPhone()
         }
 
-        // Full-width third row: mount the phone's storage as a read-only folder. The chip shows the
-        // target folder while unmounted, "Mounting…" while it handshakes, and a clickable "Open"
-        // once mounted (the tile itself then unmounts). Available while the phone is connected, and
-        // while a mount is live so it can still be unmounted after the phone drops.
+        // Third row: Phone files and Phone webcam side by side.
         ActionTile {
           Layout.fillWidth: true
-          Layout.columnSpan: 2
+          Layout.preferredWidth: actionsGrid.tileWidth
+          Layout.fillHeight: true
           icon: SmartConnect.filesMounted ? "folder-open" : "folder"
           title: SmartConnect.filesMounted ? "Unmount files" : "Phone files"
           option: SmartConnect.filesMounted ? "Open"
@@ -460,6 +471,29 @@ Item {
           onActivated: SmartConnect.toggleFiles(root.filesBinary, root.filesDirLabel)
           onOptionActivated: SmartConnect.openFiles(root.filesBinary, root.filesDirLabel)
         }
+
+        ActionTile {
+          Layout.fillWidth: true
+          Layout.preferredWidth: actionsGrid.tileWidth
+          Layout.fillHeight: true
+          icon: SmartConnect.webcamRunning ? "camera-off" : "camera"
+          title: SmartConnect.webcamRunning ? "Stop webcam" : "Phone webcam"
+          option: SmartConnect.webcamRunning ? "Flip camera" : root.webcamQualityLabel
+          optionIcon: SmartConnect.webcamRunning ? "refresh" : "adjustments"
+          optionAvailable: SmartConnect.webcamRunning ? SmartConnect.connected : true
+          optionTooltip: SmartConnect.webcamRunning
+            ? "Switch between the phone's front and rear cameras"
+            : "Cycle webcam quality preset (saved in webcam.json)"
+          active: SmartConnect.webcamRunning
+          available: SmartConnect.webcamBusy === "" && (SmartConnect.connected || SmartConnect.webcamRunning)
+          tooltipText: SmartConnect.webcamRunning
+            ? "Stop streaming the phone's camera"
+            : "Use the phone's camera as a Linux webcam (1280×720 @ 30 fps)"
+          onActivated: SmartConnect.webcamCommand("toggle", root.webcamBinary)
+          onOptionActivated: SmartConnect.webcamRunning
+            ? SmartConnect.switchWebcamCamera(root.webcamBinary)
+            : SmartConnect.cycleWebcamQuality()
+        }
       }
 
       // Status and errors from the helpers, one line each.
@@ -474,7 +508,8 @@ Item {
             { text: SmartConnect.mirrorStatus, error: true },
             { text: SmartConnect.crossStatus, error: true },
             { text: SmartConnect.filesStatus, error: SmartConnect.filesStatusError },
-            { text: SmartConnect.paired ? SmartConnect.displayStatus : "", error: SmartConnect.displayStatusIsError }
+            { text: SmartConnect.paired ? SmartConnect.displayStatus : "", error: SmartConnect.displayStatusIsError },
+            { text: SmartConnect.paired ? SmartConnect.webcamStatus : "", error: SmartConnect.webcamStatusIsError }
           ]
           delegate: NText {
             required property var modelData
