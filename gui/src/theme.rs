@@ -1349,6 +1349,7 @@ pub enum IconKind {
     Smartphone,
     AppsGrid,
     Monitor,
+    Camera,
     Folder,
     Bell,
     Battery { pct: Option<u8>, charging: bool },
@@ -1484,6 +1485,19 @@ fn draw_icon(cr: &cairo::Context, kind: IconKind, rgba: (f64, f64, f64, f64)) {
             cr.move_to(8.0, 20.5);
             cr.line_to(16.0, 20.5);
             let _ = cr.stroke();
+        }
+        IconKind::Camera => {
+            rounded_rect(cr, 2.5, 6.2, 19.0, 13.6, 2.4);
+            let _ = cr.stroke();
+            cr.move_to(7.8, 6.2);
+            cr.line_to(9.5, 3.8);
+            cr.line_to(14.5, 3.8);
+            cr.line_to(16.2, 6.2);
+            let _ = cr.stroke();
+            cr.arc(12.0, 13.0, 3.5, 0.0, std::f64::consts::TAU);
+            let _ = cr.stroke();
+            cr.arc(17.8, 9.2, 0.85, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
         }
         IconKind::Folder => {
             cr.move_to(2.8, 6.8);

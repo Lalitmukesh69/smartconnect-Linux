@@ -164,6 +164,26 @@ pub fn surface_row(
     helper: Option<&str>,
     trailing: &impl IsA<gtk::Widget>,
 ) -> gtk::Box {
+    build_surface_row(leading, label, helper, trailing).0
+}
+
+/// Like [`surface_row`], also returning the helper label so callers can update it dynamically.
+pub fn surface_row_with_helper(
+    leading: Option<&gtk::Widget>,
+    label: &str,
+    helper: &str,
+    trailing: &impl IsA<gtk::Widget>,
+) -> (gtk::Box, gtk::Label) {
+    let (row, h) = build_surface_row(leading, label, Some(helper), trailing);
+    (row, h.expect("helper label was requested"))
+}
+
+fn build_surface_row(
+    leading: Option<&gtk::Widget>,
+    label: &str,
+    helper: Option<&str>,
+    trailing: &impl IsA<gtk::Widget>,
+) -> (gtk::Box, Option<gtk::Label>) {
     let lbl = gtk::Label::builder()
         .label(label)
         .xalign(0.0)
@@ -179,7 +199,7 @@ pub fn surface_row(
         .build();
     text_col.append(&lbl);
 
-    let min_height = if let Some(h) = helper {
+    let (min_height, helper_out) = if let Some(h) = helper {
         let helper_lbl = gtk::Label::builder()
             .label(h)
             .xalign(0.0)
@@ -187,9 +207,9 @@ pub fn surface_row(
             .css_classes(["sc-row-helper"])
             .build();
         text_col.append(&helper_lbl);
-        HEIGHT_ROW_HELPER
+        (HEIGHT_ROW_HELPER, Some(helper_lbl))
     } else {
-        HEIGHT_ROW_DEFAULT
+        (HEIGHT_ROW_DEFAULT, None)
     };
 
     let row = gtk::Box::builder()
@@ -210,7 +230,7 @@ pub fn surface_row(
     trailing.set_halign(gtk::Align::End);
     row.append(trailing);
 
-    row
+    (row, helper_out)
 }
 
 /// Navigating row: entire row is clickable with a 16px chevron right.

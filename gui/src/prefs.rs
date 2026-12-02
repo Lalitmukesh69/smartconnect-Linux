@@ -77,7 +77,7 @@ impl WindowPrefs {
     pub fn sanitized(mut self) -> Self {
         self.width = self.width.clamp(960, 3840);
         self.height = self.height.clamp(600, 2160);
-        if !matches!(self.last_tab.as_str(), "phone" | "apps" | "display" | "files" | "notifications") {
+        if !matches!(self.last_tab.as_str(), "phone" | "apps" | "display" | "webcam" | "files" | "notifications") {
             self.last_tab = "phone".into();
         }
         self
@@ -335,6 +335,80 @@ pub fn display_path() -> PathBuf {
     config_dir().join("display.json")
 }
 
+pub fn webcam_path() -> PathBuf {
+    config_dir().join("webcam.json")
+}
+
+/// Shared choices for `smartconnect-webcam` (`$XDG_CONFIG_HOME/smartconnect-linux/webcam.json`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WebcamPrefs {
+    /// `low` | `medium` | `high` | `max`.
+    pub quality: String,
+    /// `auto` | `v4l2` | `pipewire`.
+    pub output: String,
+    /// Specific `/dev/videoN` loopback device, or empty for automatic.
+    pub device: String,
+}
+
+impl Default for WebcamPrefs {
+    fn default() -> Self {
+        Self {
+            quality: "high".into(),
+            output: "auto".into(),
+            device: String::new(),
+        }
+    }
+}
+
+impl WebcamPrefs {
+    pub fn sanitized(mut self) -> Self {
+        if !matches!(self.quality.as_str(), "low" | "medium" | "high" | "max") {
+            self.quality = "high".into();
+        }
+        if !matches!(self.output.as_str(), "auto" | "v4l2" | "pipewire") {
+            self.output = "auto".into();
+        }
+        self.device = self.device.trim().to_owned();
+        self
+    }
+
+    pub fn to_shared_json(&self) -> Value {
+        json!({
+            "quality": self.quality,
+            "output": self.output,
+            "device": if self.device.is_empty() { Value::Null } else { Value::from(self.device.clone()) },
+        })
+    }
+
+    fn from_shared_value(v: &Value) -> Self {
+        let mut w = Self::default();
+        if let Some(q) = v.get("quality").and_then(Value::as_str) {
+            w.quality = q.trim().to_ascii_lowercase();
+        }
+        if let Some(o) = v.get("output").and_then(Value::as_str) {
+            w.output = o.trim().to_ascii_lowercase();
+        }
+        if let Some(d) = v.get("device").and_then(Value::as_str) {
+            w.device = d.trim().to_owned();
+        }
+        w.sanitized()
+    }
+}
+
+pub fn load_webcam() -> WebcamPrefs {
+    std::fs::read_to_string(webcam_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .map(|v| WebcamPrefs::from_shared_value(&v))
+        .unwrap_or_default()
+}
+
+pub fn save_webcam(webcam: &WebcamPrefs) -> std::io::Result<()> {
+    let clean = webcam.clone().sanitized();
+    write_atomic(&webcam_path(), serde_json::to_string_pretty(&clean.to_shared_json()).map_err(std::io::Error::other)?)
+}
+
 pub fn load() -> Prefs {
     let mut prefs: Prefs = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     prefs.window = prefs.window.sanitized();
@@ -472,5 +546,21 @@ mod tests {
         let json_str = serde_json::to_string(&custom).unwrap();
         let decoded: Prefs = serde_json::from_str(&json_str).unwrap();
         assert_eq!(decoded.updates, custom.updates);
+    }
+
+    #[test]
+    fn webcam_prefs_round_trips_and_sanitizes() {
+        let parsed = WebcamPrefs::from_shared_value(&json!({"quality":"max","output":"v4l2","device":"/dev/video10"}));
+        assert_eq!(parsed.quality, "max");
+        assert_eq!(parsed.output, "v4l2");
+        assert_eq!(parsed.device, "/dev/video10");
+        assert_eq!(
+            parsed.to_shared_json(),
+            json!({"quality":"max","output":"v4l2","device":"/dev/video10"})
+        );
+
+        let sanitized = WebcamPrefs::from_shared_value(&json!({"quality":"ultra","output":"bad","device":null}));
+        assert_eq!(sanitized, WebcamPrefs::default());
+        assert_eq!(sanitized.to_shared_json(), json!({"quality":"high","output":"auto","device":null}));
     }
 }
