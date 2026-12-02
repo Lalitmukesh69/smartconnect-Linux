@@ -6,8 +6,8 @@
 
 Connect a Motorola phone to a Linux desktop using the stock Motorola Smart Connect app, without root, extra phone apps, or developer mode.
 
-[![GitHub Release](https://img.shields.io/github/v/release/Lalitmukesh69/smartconnect-linux-but-better?style=flat-square&color=blue)](https://github.com/Lalitmukesh69/smartconnect-linux-but-better/releases)
-[![Installation Guide](https://img.shields.io/badge/Docs-Installation%20Website-0066cc?style=flat-square&logo=safari&logoColor=white)](https://lalitmukesh69.github.io/smartconnect-linux-but-better/)
+[![GitHub Release](https://img.shields.io/github/v/release/Lalitmukesh69/smartconnect-Linux?style=flat-square&color=blue)](https://github.com/Lalitmukesh69/smartconnect-Linux/releases)
+[![Installation Guide](https://img.shields.io/badge/Docs-Installation%20Website-0066cc?style=flat-square&logo=safari&logoColor=white)](https://lalitmukesh69.github.io/smartconnect-Linux/)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL%20v3-blue.svg?style=flat-square)](LICENSE)
 [![Platform: Linux](https://img.shields.io/badge/Platform-Linux%20%7C%20Wayland-informational?style=flat-square)](docs/requirements.md)
 [![Rust](https://img.shields.io/badge/Built%20with-Rust%20%7C%20GTK4-orange.svg?style=flat-square)](Cargo.toml)
@@ -20,7 +20,7 @@ Connect a Motorola phone to a Linux desktop using the stock Motorola Smart Conne
 
 Smart Connect for Linux pairs directly with the stock Motorola Smart Connect app (formerly Ready For) over local Wi-Fi and Bluetooth. Your phone sees your Linux PC the same way it sees a Windows PC running Motorola's companion app.
 
-See the [installation website](https://lalitmukesh69.github.io/smartconnect-linux-but-better/) for Fedora, Ubuntu, Debian, and Arch Linux commands and copyable install prompts.
+See the [installation website](https://lalitmukesh69.github.io/smartconnect-Linux/) for Fedora, Ubuntu, Debian, and Arch Linux commands and copyable install prompts.
 
 ## Features
 
@@ -39,15 +39,15 @@ GitHub Releases does not include prebuilt `.flatpak` or `.AppImage` bundles yet.
 
 ### Option 1: Install from source (recommended)
 
-1. Install the build dependencies (Rust 1.88 or newer, GTK4, libadwaita, GStreamer with WebRTC/libnice, Avahi, BlueZ, `wl-clipboard`, and `fuse3`) listed for your distribution in the [installation guide](docs/installation.md#packages) or on the [installation website](https://lalitmukesh69.github.io/smartconnect-linux-but-better/).
+1. Install the build dependencies (Rust 1.88 or newer, GTK4, libadwaita, GStreamer with WebRTC/libnice, Avahi, BlueZ, `wl-clipboard`, and `fuse3`) listed for your distribution in the [installation guide](docs/installation.md#packages) or on the [installation website](https://lalitmukesh69.github.io/smartconnect-Linux/).
 2. Enable Avahi and Bluetooth:
    ```bash
    sudo systemctl enable --now avahi-daemon bluetooth
    ```
 3. Clone the repository and run the installer, which builds all eight binaries, installs them under `~/.local`, adds the desktop launcher, and starts the `smartconnectd` user service:
    ```bash
-   git clone https://github.com/Lalitmukesh69/smartconnect-linux-but-better.git
-   cd smartconnect-linux-but-better
+   git clone https://github.com/Lalitmukesh69/smartconnect-Linux.git
+   cd smartconnect-Linux
    ./packaging/install.sh --enable
    ```
 4. Allow TCP port `52020` and mDNS through your firewall (`2049/tcp` is also needed if you share PC folders to your phone):
