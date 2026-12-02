@@ -1,7 +1,7 @@
 # GitHub Release Draft
 
 > Use the fields below when creating the release at
-> `https://github.com/Lalitmukesh69/smartconnect-linux-but-better/releases/new`
+> `https://github.com/Lalitmukesh69/smartconnect-Linux/releases/new`
 >
 > - **Tag:** `v0.1.0-ui.1` *(or `v0.1.0` if this is the first public tag)*
 > - **Target:** `main` (`e879e5a`)
@@ -95,8 +95,8 @@ install -m755 smartconnect-gui ~/.local/bin/smartconnect-gui
 ### Option B — Build Full 8-Binary Workspace or AppImage from Source
 
 ```sh
-git clone https://github.com/Lalitmukesh69/smartconnect-linux-but-better.git
-cd smartconnect-linux-but-better
+git clone https://github.com/Lalitmukesh69/smartconnect-Linux.git
+cd smartconnect-Linux
 
 # Full native workspace install (requires GTK4, libadwaita, GStreamer, D-Bus, and Wayland dev headers):
 ./packaging/install.sh --enable

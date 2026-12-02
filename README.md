@@ -1,11 +1,12 @@
 <div align="center">
 
-<img src="packaging/dev.smartconnect.Linux.png" alt="Smart Connect for Linux Logo" width="96" height="96">
+<img src="packaging/dev.smartconnect.Linux.png" alt="Smart Connect for Linux: Motorola Ready For companion app icon" width="96" height="96">
 
 # Smart Connect for Linux
 
-Connect a Motorola phone to a Linux desktop using the stock Motorola Smart Connect app, without root, extra phone apps, or developer mode.
+Unofficial Motorola Smart Connect and Ready For desktop companion for Linux (Wayland and X11), written in Rust and GTK4. Pair your phone with the stock Motorola app, without root, ADB, or extra Android apps.
 
+[![GitHub Stars](https://img.shields.io/github/stars/Lalitmukesh69/smartconnect-Linux?style=flat-square&logo=github)](https://github.com/Lalitmukesh69/smartconnect-Linux/stargazers)
 [![GitHub Release](https://img.shields.io/github/v/release/Lalitmukesh69/smartconnect-Linux?style=flat-square&color=blue)](https://github.com/Lalitmukesh69/smartconnect-Linux/releases)
 [![Installation Guide](https://img.shields.io/badge/Docs-Installation%20Website-0066cc?style=flat-square&logo=safari&logoColor=white)](https://lalitmukesh69.github.io/smartconnect-Linux/)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL%20v3-blue.svg?style=flat-square)](LICENSE)
@@ -18,39 +19,58 @@ Connect a Motorola phone to a Linux desktop using the stock Motorola Smart Conne
   <img src="docs/media/demo.webp" width="840" alt="Smart Connect for Linux walkthrough: Phone telemetry, Apps, Display, Files, Notifications, Command Palette, and app streaming">
 </p>
 
-Smart Connect for Linux pairs directly with the stock Motorola Smart Connect app (formerly Ready For) over local Wi-Fi and Bluetooth. Your phone sees your Linux PC the same way it sees a Windows PC running Motorola's companion app.
+Smart Connect for Linux connects directly to Motorola's stock **Smart Connect** app (formerly **Ready For**) over local Wi-Fi and Bluetooth LE. Your phone recognizes your Linux desktop the same way it recognizes Motorola's official Windows companion, giving Motorola owners a dedicated alternative on Linux beyond basic notification relays.
 
-See the [installation website](https://lalitmukesh69.github.io/smartconnect-Linux/) for Fedora, Ubuntu, Debian, and Arch Linux commands and copyable install prompts.
+Follow the interactive [installation website](https://lalitmukesh69.github.io/smartconnect-Linux/) for copyable Fedora, Ubuntu, Debian, and Arch Linux commands.
 
 ## Features
 
-- Phone notifications on the desktop, with inline quick replies and action buttons (mark as read, archive, pause).
-- Two-way plain-text clipboard sync between phone and PC.
-- Full-screen phone mirroring and individual phone apps streamed into separate desktop windows, with mouse and keyboard input.
-- Wireless second monitor mode (extended or duplicated display) with touch input and an on-screen keyboard.
-- Cross Control lets you move your mouse pointer past a monitor edge onto your phone screen and type there.
-- Phone front or rear camera exposed as a Linux webcam for Zoom, Teams, Meet, and OBS.
-- Phone storage mounted in your Linux file manager (`~/Phone`), plus sharing local PC folders back to the phone.
-- GTK4 desktop app with a 4-column app grid, `Ctrl+K` command palette, and system tray status showing battery, charging state, Wi-Fi, cellular signal, and Bluetooth.
+- **Screen mirroring and individual app streaming**: Stream your full Android screen or run individual phone apps in separate Linux desktop windows over low-latency WebRTC H.264, with mouse and keyboard input.
+- **Wireless second monitor**: Extend or duplicate your Linux desktop onto your phone or tablet on GNOME, KDE Plasma, Hyprland, sway, or niri, with touch input and an on-screen keyboard.
+- **Cross Control (mouse and keyboard sharing)**: Push your cursor past a chosen monitor edge to control and type directly on your phone.
+- **Phone camera as Linux webcam**: Expose your phone's front or rear camera (with live lens switch, torch, and zoom) as a native PipeWire camera node or a `v4l2loopback` virtual camera (`/dev/video*`) for Zoom, Meet, Teams, Slack, browsers, and OBS, from the *Webcam* tab (`Ctrl+6`) or Noctalia tile.
+- **Phone storage mount and PC folder sharing**: Mount `/sdcard` into your Linux file manager at `~/Phone` over FUSE (`smartconnect-files`), and share local PC directories back to your phone.
+- **Notifications and quick reply**: Mirror phone notifications to FreeDesktop notification daemons with inline text replies, action buttons (*Mark as read*, *Archive*, *Pause*), and per-app mute.
+- **Two-way clipboard sync**: Sync plain text between Linux (`wl-clipboard` or GNOME Xwayland) and Android while skipping password-manager entries.
+- **Native desktop app and tray integration**: GTK4 / libadwaita app with a 4-column phone app grid, `Ctrl+K` Command Palette, StatusNotifierItem tray telemetry (battery, charging, Wi-Fi, cellular signal, Bluetooth), and an optional [Noctalia Shell plugin](docs/installation.md#noctalia-plugin).
 
-## Installation
+## Feature Status & Compatibility
 
-GitHub Releases does not include prebuilt `.flatpak` or `.AppImage` bundles yet. Releases currently publish only the standalone `smartconnect-gui` binary, which expects `smartconnectd` and the helper binaries to already be installed. Install from source for a complete setup, or build a Flatpak or AppImage locally from this repository.
+Key: ✅ verified on a physical Motorola phone · 🟡 implemented and unit/mock tested, awaiting phone verification · ❌ protocol analyzed, pending implementation. Full breakdown in [Feature Status & Compatibility](docs/feature-status.md).
 
-### Option 1: Install from source (recommended)
+| Area | Capabilities | Status | Notes |
+|---|---|---|---|
+| **Pairing & Reconnect** | QR code pairing, auto-reconnect, Bluetooth LE wake | ✅ | No root, ADB, or phone-side mods required |
+| **Screen & App Streaming** | Full-screen mirror, individual app windows, high-res icons | ✅ | H.264 over WebRTC (`smartconnect-mirror`); dynamic window resize 🟡 |
+| **Wireless Second Display** | Extend/duplicate desktop to phone, scaling, touch & OSK | ✅ | Tested on GNOME, Hyprland, niri (`vkms`); KDE & sway 🟡 |
+| **Cross Control** | Edge-triggered mouse and keyboard sharing | ✅ | Wayland layer-shell (wlroots/niri) & InputCapture portal (GNOME) |
+| **Phone Webcam** | PipeWire node & `v4l2loopback`, camera flip, GTK/Noctalia UI | ✅ | Core streaming + flip verified on phone; UI controls & profiles 🟡 |
+| **Files & Storage** | Mount `/sdcard` at `~/Phone`, share PC folder to phone | ✅ | NFSv3 over mutual TLS (`smartconnect-files`); file push/pull CLI ❌ |
+| **Notifications & Clipboard** | Desktop notifications, quick reply, two-way text clipboard | ✅ | Remote action buttons, per-app mute, and SMS API 🟡 |
+| **Linux Desktop App** | GTK4 / libadwaita UI, `Ctrl+K` palette, tray telemetry | ✅ | Includes in-app GitHub release updater |
 
-1. Install the build dependencies (Rust 1.88 or newer, GTK4, libadwaita, GStreamer with WebRTC/libnice, Avahi, BlueZ, `wl-clipboard`, and `fuse3`) listed for your distribution in the [installation guide](docs/installation.md#packages) or on the [installation website](https://lalitmukesh69.github.io/smartconnect-Linux/).
-2. Enable Avahi and Bluetooth:
+### Supported Environments
+
+- **Distributions**: Fedora, Ubuntu, Debian, and Arch Linux (source installer, local `.flatpak`, and portable `.AppImage`).
+- **Compositors & Desktops**: GNOME 46+, KDE Plasma 6+, Hyprland, sway, and niri (with `vkms` for virtual displays and built-in PipeWire camera support for webcam).
+- **Phones**: Tested with Motorola Edge 50 series and Edge 60 Stylus running stock Smart Connect (09.0.3+), and compatible with Motorola phones that ship stock Smart Connect or Ready For.
+
+## Quick Start (Install from Source)
+
+> GitHub Releases currently publishes the standalone `smartconnect-gui` binary, which requires `smartconnectd` and its helpers. Use the source installer below for a complete setup, or build a Flatpak or AppImage locally.
+
+1. Install build and runtime dependencies (Rust 1.88 or newer, GTK4, libadwaita, GStreamer with WebRTC and libnice, Avahi, BlueZ, `wl-clipboard`, and `fuse3`) listed for your distribution in the [installation guide](docs/installation.md#packages) or on the [installation website](https://lalitmukesh69.github.io/smartconnect-Linux/).
+2. Enable mDNS discovery and Bluetooth:
    ```bash
    sudo systemctl enable --now avahi-daemon bluetooth
    ```
-3. Clone the repository and run the installer, which builds all eight binaries, installs them under `~/.local`, adds the desktop launcher, and starts the `smartconnectd` user service:
+3. Clone the repository and run the installer to compile all eight workspace binaries, install them to `~/.local/bin`, add the desktop launcher, and start the `smartconnectd` user service:
    ```bash
    git clone https://github.com/Lalitmukesh69/smartconnect-Linux.git
    cd smartconnect-Linux
    ./packaging/install.sh --enable
    ```
-4. Allow TCP port `52020` and mDNS through your firewall (`2049/tcp` is also needed if you share PC folders to your phone):
+4. Allow TCP port `52020` and mDNS through your firewall (and `2049/tcp` if sharing local PC folders to your phone):
    ```bash
    # firewalld (Fedora)
    sudo firewall-cmd --permanent --add-port=52020/tcp
@@ -64,43 +84,51 @@ GitHub Releases does not include prebuilt `.flatpak` or `.AppImage` bundles yet.
    sudo ufw reload
    ```
 
-### Option 2: Build and install a Flatpak locally
+### Alternative Packages: Flatpak & AppImage
 
-Requires `flatpak-builder`, `podman`, or `docker` inside a clone of the repository:
+- **Local Flatpak** (requires `flatpak-builder`, `podman`, or `docker`):
+  ```bash
+  ./packaging/flatpak/make-flatpak.sh
+  flatpak install dist/Smart_Connect-0.2.0-x86_64.flatpak
+  flatpak run dev.smartconnect.Linux
+  ```
+- **Local AppImage** (requires `docker`, or run with `DOCKER=podman`):
+  ```bash
+  ./packaging/appimage/make-appimage.sh
+  chmod +x dist/Smart_Connect-*.AppImage
+  ./dist/Smart_Connect-*.AppImage
+  ```
 
-```bash
-./packaging/flatpak/make-flatpak.sh
-flatpak install dist/Smart_Connect-0.2.0-x86_64.flatpak
-flatpak run dev.smartconnect.Linux
-```
+## Pair Your Phone
 
-### Option 3: Build an AppImage locally
+1. Open **Smart Connect for Linux** from your application launcher (or run `smartconnect-gui`) and click **Pair new phone…** to display a QR code.
+2. Open the stock **Smart Connect** app on your Motorola phone, tap **+**, choose **Scan QR code**, and scan the code on screen.
+3. Once the dialog closes, your PC and phone reconnect automatically whenever both are on the same Wi-Fi network.
 
-Requires `docker` (or run with `DOCKER=podman`):
+## FAQ
 
-```bash
-./packaging/appimage/make-appimage.sh
-chmod +x dist/Smart_Connect-*.AppImage
-./dist/Smart_Connect-*.AppImage
-```
-
-## Pair your phone
-
-1. Open Smart Connect from your app launcher (or run `smartconnect-gui`) and click **Pair new phone...** to show a QR code.
-2. Open the Motorola Smart Connect app on your phone, tap **+**, choose **Scan QR code**, and point the camera at your screen.
-3. Wait for the pairing dialog to close. Once paired, both devices reconnect automatically when they are on the same Wi-Fi network.
+- **Do I need root, an unlocked bootloader, or USB debugging (ADB)?**
+  No. Smart Connect for Linux talks directly to the unmodified Motorola Smart Connect Android app over your local network.
+- **How do I use my Motorola phone camera in browsers, Zoom, or OBS on Wayland/niri?**
+  Without `v4l2loopback`, `smartconnect-webcam` exposes a PipeWire camera node (`Phone Camera (Smart Connect)`) usable in OBS, Firefox (`media.webrtc.camera.allow-pipewire`), and Chromium (`#enable-webrtc-pipewire-camera`). Install and load `v4l2loopback` if apps like Zoom or Slack require `/dev/video*` devices. See [Webcam Setup](docs/usage.md#webcam).
+- **How does this relate to Motorola Ready For?**
+  Motorola rebranded Ready For to Smart Connect. This project implements that companion protocol natively on Linux.
 
 ## Documentation
 
-- [Installation guide](docs/installation.md) for Arch, Fedora, Ubuntu, and Debian package lists, systemd service details, and firewall setup.
-- [Feature status and compatibility](docs/feature-status.md) for tested phone models, Wayland compositors, and what is verified.
-- [System and network requirements](docs/requirements.md) for compositor support, ports, and optional kernel modules (`v4l2loopback`, `vkms`).
-- [User guide](docs/usage.md) for pairing, mirroring, second display, Cross Control, webcam, and CLI commands.
-- [Architecture and components](docs/components.md) for how `smartconnectd` and the helper binaries fit together.
-- [Software updates](docs/updater.md) for the in-app GitHub release checker and executable replacement.
-- [Troubleshooting](docs/troubleshooting.md) for connection, mDNS, Bluetooth, and firewall fixes.
-- [Security and privacy](docs/security.md) for TLS certificates, credential storage, and clipboard redaction.
-- [Control socket API](docs/control-socket-api.md) for the JSON-RPC socket at `$XDG_RUNTIME_DIR/smartconnectd.sock`.
+- [Installation guide](docs/installation.md): Arch, Fedora, Ubuntu, and Debian packages, systemd user unit, and firewall rules.
+- [Feature status & compatibility](docs/feature-status.md): Hardware verification matrix across phones and Wayland compositors.
+- [Requirements](docs/requirements.md): Ports, compositor backends, and optional kernel modules (`v4l2loopback`, `vkms`).
+- [User guide](docs/usage.md): Pairing, app streaming, wireless monitor, Cross Control, webcam, file sharing, and CLI reference.
+- [Architecture & components](docs/components.md): How `smartconnectd` and the helper binaries work together.
+- [Software updates](docs/updater.md): In-app GitHub release checker and atomic binary updater.
+- [Troubleshooting](docs/troubleshooting.md): Connection, mDNS, Bluetooth LE wake, firewall, and webcam fixes.
+- [Security & privacy](docs/security.md): TLS pinning, pairing keys, and log redaction.
+- [Control socket API](docs/control-socket-api.md): JSON-RPC IPC at `$XDG_RUNTIME_DIR/smartconnectd.sock`.
+
+## Contributing & Community
+
+Contributions, device compatibility reports, and compositor test notes are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), join [GitHub Discussions](https://github.com/Lalitmukesh69/smartconnect-Linux/discussions), or review the [known issues](ISSUE.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Disclaimer
 

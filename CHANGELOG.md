@@ -8,8 +8,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ## [Unreleased]
 
+### Added
+
+- Repository & documentation SEO improvements: `Website/robots.txt`, `Website/sitemap.xml`, `Website/llms.txt`, `1200×630` Open Graph card (`Website/og-image.png`), `FAQPage` JSON-LD, `README.md` feature compatibility matrix & FAQ, Cargo/AppStream/desktop discovery keywords, and GitHub community health files (`CODE_OF_CONDUCT.md`, `.github/SECURITY.md`, issue forms, and PR template).
+- Webcam front-end controls in both the GTK app (*Webcam* tab, *Phone* Continuity row, `Ctrl+6` shortcut, and `Ctrl+K` Command Palette actions) and the Noctalia plugin (*Phone webcam* tile, *Settings*, and `webcam` IPC): Start/Stop, 10 s test pattern, front/back camera flip, torch toggle, zoom controls, shared `~/.config/smartconnect-linux/webcam.json` (`quality`, `output`, `device`), and live `smartconnect-webcam --check --json` diagnostics with distro-aware `v4l2loopback`, Secure Boot, and Wayland/niri PipeWire camera hints.
+- `smartconnect-webcam --check --json` output (backend choice, loopback devices, `v4l2loopback` module state, Secure Boot detection, GStreamer elements) and `output`/`device` support in `webcam.json`.
+
 ### Fixed
 
+- Canonical repository and GitHub Pages URL alignment (`Lalitmukesh69/smartconnect-Linux` and `https://lalitmukesh69.github.io/smartconnect-Linux/`), eliminating the `404` canonical tag on the installation site and avoiding GitHub rename redirects in `gui/src/updater.rs`, `gui/src/palette.rs`, packaging manifests, and docs.
+
+- `smartconnect-webcam`: flush stdout lines immediately so detached log files (`$XDG_RUNTIME_DIR/smartconnect-webcam.log` and `$XDG_RUNTIME_DIR/smartconnectd/smartconnect-webcam.log`) update in real time instead of buffering 8 KiB.
 - Clipboard Linux → phone on GNOME: GNOME has no data-control protocol, so `wl-paste --watch` refused to run and copies on the PC never reached the phone. The daemon now follows the clipboard through Xwayland (XFixes) there; password-manager copies are still skipped.
 - Phone display lag: frames are now converted and scaled on the GPU (VA-API `vapostproc`; multi-threaded on the CPU otherwise) and the encoder runs in its own thread. Before, 60 fps did not fit the per-frame time and frames queued up (measured on the PC: 53 ms → 21 ms per frame, no more dropped frames).
 - GTK Display tab: the settings groups no longer leave empty space below them.
