@@ -50,9 +50,30 @@ pub fn is_virtual(sys_entry: &Path) -> bool {
     std::fs::canonicalize(sys_entry).is_ok_and(|p| p.starts_with("/sys/devices/virtual/"))
 }
 
-/// All loopback devices as (`/dev/videoN`, label), the "Phone Camera" one first.
+/// Returns all loopback devices as (`/dev/videoN`, label), the "Phone Camera" one first.
 pub fn loopback_devices() -> Vec<(PathBuf, String)> {
     loopback_devices_in(Path::new("/sys/class/video4linux"))
+}
+
+/// Checks whether the `v4l2loopback` kernel module is loaded or any loopback device exists.
+pub fn v4l2loopback_loaded() -> bool {
+    Path::new("/sys/module/v4l2loopback").is_dir() || !loopback_devices().is_empty()
+}
+
+/// Detects whether UEFI Secure Boot is enabled by reading efivars or kernel lockdown state.
+pub fn secure_boot_enabled() -> bool {
+    if let Ok(entries) = std::fs::read_dir("/sys/firmware/efi/efivars") {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with("SecureBoot-")
+                && let Ok(bytes) = std::fs::read(entry.path())
+                && bytes.len() >= 5
+            {
+                return bytes[bytes.len() - 1] == 1;
+            }
+        }
+    }
+    std::fs::read_to_string("/sys/kernel/security/lockdown")
+        .is_ok_and(|s| s.contains("[integrity]") || s.contains("[confidentiality]"))
 }
 
 fn loopback_devices_in(class_dir: &Path) -> Vec<(PathBuf, String)> {

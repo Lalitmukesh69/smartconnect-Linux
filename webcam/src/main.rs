@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 use output::Output;
 use proto::Phone;
 
-const USAGE: &str = "usage: smartconnect-webcam [--start | --stop | --check | --test-pattern [SECONDS]
+const USAGE: &str = "usage: smartconnect-webcam [--start | --stop | --check [--json] | --test-pattern [SECONDS]
                            | --switch-camera | --torch | --zoom N | --cameras]
                            [--output auto|v4l2|pipewire|none] [--device /dev/videoN] [--size WxH]
                            [--quality low|medium|high|max]
@@ -41,7 +41,7 @@ const USAGE: &str = "usage: smartconnect-webcam [--start | --stop | --check | --
                      (Ctrl+C, --stop, or Stop on the phone)
   --answer           answer the phone's own request (its Webcam tile); smartconnectd runs this
   --stop             stop the running webcam session
-  --check            show where frames would go and how to set up v4l2loopback
+  --check            show where frames would go and how to set up v4l2loopback (--json for JSON)
   --test-pattern [S] feed a test pattern to the output for S seconds (default 10), no phone needed
   --switch-camera    front <-> back camera        --torch     toggle the phone's light
   --zoom N           zoom level (0 = none)        --cameras   ask the phone for its camera state
@@ -51,6 +51,14 @@ const USAGE: &str = "usage: smartconnect-webcam [--start | --stop | --check | --
                      Default from ~/.config/smartconnect-linux/webcam.json {\"quality\": \"high\"}
 env: SMARTCONNECT_WEBCAM_OUTPUT, SMARTCONNECT_WEBCAM_DEVICE, SMARTCONNECT_WEBCAM_DECODER,
      SMARTCONNECT_WEBCAM_FORMAT (default YUY2)";
+
+/// Prints a status line to stdout and flushes immediately so detached log files update live.
+macro_rules! logln {
+    ($($arg:tt)*) => {{
+        println!($($arg)*);
+        let _ = std::io::stdout().flush();
+    }};
+}
 
 /// The phone gives up after 60 s from the trigger to the stream; so do we.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
@@ -98,7 +106,7 @@ impl Daemon {
         let cmd = data.get("cmd").and_then(Value::as_i64).unwrap_or(-1);
         let line = json!({ "cmd": "send", "service": proto::SERVICE, "data": data }).to_string() + "\n";
         match self.cmd.lock().unwrap().write_all(line.as_bytes()) {
-            Ok(()) if cmd != proto::CMD_HEARTBEAT => println!("-> svc 3 cmd {cmd}"),
+            Ok(()) if cmd != proto::CMD_HEARTBEAT => logln!("-> svc 3 cmd {cmd}"),
             Ok(()) => {}
             Err(e) => eprintln!("daemon write failed: {e}"),
         }
@@ -231,7 +239,7 @@ impl Stats {
             match &info.data {
                 Some(gst::PadProbeData::Buffer(_)) => {
                     if s.frames.fetch_add(1, Ordering::Relaxed) == 0 {
-                        println!("first decoded frame");
+                        logln!("first decoded frame");
                     }
                 }
                 Some(gst::PadProbeData::Event(ev)) => {
@@ -315,7 +323,7 @@ impl Rtc {
         webrtc.connect_notify(Some("ice-connection-state"), move |wb, _| {
             use gst_webrtc::WebRTCICEConnectionState as S;
             let state: S = wb.property("ice-connection-state");
-            println!("ICE: {state:?}");
+            logln!("ICE: {state:?}");
             if let Some(rtc) = w.upgrade() {
                 let bad = matches!(state, S::Failed | S::Disconnected | S::Closed);
                 let mut st = rtc.st.lock().unwrap();
@@ -341,10 +349,10 @@ impl Rtc {
     fn attach(&self, pad: &gst::Pad) -> Result<()> {
         let caps = pad.current_caps().map(|c| c.to_string()).unwrap_or_default();
         if !caps.contains("video") {
-            println!("ignoring non-video stream: {caps}");
+            logln!("ignoring non-video stream: {caps}");
             return Ok(());
         }
-        println!("video arriving: {caps}");
+        logln!("video arriving: {caps}");
         let desc = format!(
             "queue ! rtph264depay ! h264parse ! {} name=dec ! {}",
             pick_decoder(),
@@ -357,7 +365,7 @@ impl Rtc {
         self.pipeline.add(&bin)?;
         pad.link(&bin.static_pad("sink").context("decoder bin has no sink pad")?)?;
         bin.sync_state_with_parent()?;
-        println!("writing frames to {}", self.out.describe());
+        logln!("writing frames to {}", self.out.describe());
         Ok(())
     }
 
@@ -393,7 +401,7 @@ impl Rtc {
         self.webrtc.emit_by_name::<()>("set-local-description", &[&answer, &None::<gst::Promise>]);
         let sid = self.st.lock().unwrap().session_id;
         let (_, _, max) = self.quality.kbps();
-        println!("answer: {} bytes, H.264, quality {:?} (up to {max} kbit/s)", text.len(), self.quality);
+        logln!("answer: {} bytes, H.264, quality {:?} (up to {max} kbit/s)", text.len(), self.quality);
         self.d.send(proto::answer(sid, &proto::with_bitrate(&text, self.quality)));
         let pending = {
             let mut st = self.st.lock().unwrap();
@@ -481,7 +489,7 @@ impl Session {
     }
 
     fn enter(&mut self, phase: Phase) {
-        println!("phase: {phase:?}");
+        logln!("phase: {phase:?}");
         self.phase = phase;
         self.since = Instant::now();
     }
@@ -489,7 +497,7 @@ impl Session {
     fn on_phone(&mut self, msg: Phone) -> Flow {
         match msg {
             Phone::Handshake { is_reply: Some(1) } if self.phase == Phase::Requested => {
-                println!("the phone accepted; asking it to start");
+                logln!("the phone accepted; asking it to start");
                 self.d.send(proto::start());
                 self.enter(Phase::Starting);
             }
@@ -498,7 +506,7 @@ impl Session {
                 self.d.send(proto::handshake_reply());
                 self.enter(Phase::Starting);
             }
-            Phone::Handshake { is_reply } => println!("phone handshake (isReply {is_reply:?}) in {:?}; ignored", self.phase),
+            Phone::Handshake { is_reply } => logln!("phone handshake (isReply {is_reply:?}) in {:?}; ignored", self.phase),
             Phone::Start { offer_sdp: Some(sdp), phone_ip } => {
                 let ip = phone_ip.as_deref().and_then(|s| s.parse().ok());
                 let origin = proto::sdp_origin(&sdp);
@@ -510,11 +518,11 @@ impl Session {
                     // Answering the same offer twice makes the phone's peer connection fail (its
                     // signalling state is already stable) and it stops the webcam.
                     proto::OfferKind::Repeat => {
-                        println!("the phone re-sent its offer (camera switch?); keeping the session");
+                        logln!("the phone re-sent its offer (camera switch?); keeping the session");
                         return Flow::Continue;
                     }
                     proto::OfferKind::Renegotiation => {
-                        println!("the phone renegotiated; answering on the same connection");
+                        logln!("the phone renegotiated; answering on the same connection");
                         if let Some(rtc) = self.rtc.clone()
                             && let Err(e) = rtc.answer(&sdp)
                         {
@@ -527,7 +535,7 @@ impl Session {
                     proto::OfferKind::NewSession => {}
                 }
                 if let Some(old) = self.rtc.take() {
-                    println!("the phone started a new WebRTC session");
+                    logln!("the phone started a new WebRTC session");
                     old.close();
                 }
                 match Rtc::new(self.d.clone(), self.out.clone(), self.size, ip, self.quality).and_then(|rtc| {
@@ -564,13 +572,13 @@ impl Session {
                 }
             }
             Phone::Heartbeat => {}
-            Phone::CameraState(v) => println!("{}", proto::describe_camera_state(&v)),
+            Phone::CameraState(v) => logln!("{}", proto::describe_camera_state(&v)),
             Phone::Stop => return self.finish("the phone stopped the webcam", false, 0),
             Phone::Error { code, about_cmd } => {
                 eprintln!("phone error {code} (about cmd {about_cmd}): {}", proto::error_text(code));
                 return self.finish("phone refused", false, 1);
             }
-            Phone::Other(cmd) => println!("phone svc 3 cmd {cmd} (unhandled)"),
+            Phone::Other(cmd) => logln!("phone svc 3 cmd {cmd} (unhandled)"),
         }
         Flow::Continue
     }
@@ -600,7 +608,7 @@ impl Session {
                 return self.finish("the WebRTC connection dropped", true, 1);
             }
             if self.last_stats.elapsed() >= STATS_EVERY {
-                println!("{}", rtc.stats.line(self.last_stats.elapsed().as_secs_f64()));
+                logln!("{}", rtc.stats.line(self.last_stats.elapsed().as_secs_f64()));
                 self.last_stats = Instant::now();
             }
         }
@@ -608,12 +616,12 @@ impl Session {
     }
 
     fn finish(&mut self, why: &str, tell_phone: bool, code: i32) -> Flow {
-        println!("stopping: {why}");
+        logln!("stopping: {why}");
         if tell_phone {
             self.d.send(proto::stop());
         }
         if let Some(rtc) = self.rtc.take() {
-            println!("{}", rtc.stats.line(self.last_stats.elapsed().as_secs_f64().max(0.001)));
+            logln!("{}", rtc.stats.line(self.last_stats.elapsed().as_secs_f64().max(0.001)));
             rtc.close();
         }
         Flow::Done(code)
@@ -623,7 +631,7 @@ impl Session {
 fn run_session(answer_phone: bool, out: Output, size: (i32, i32), quality: proto::Quality) -> Result<i32> {
     let Some(_lock) = try_lock()? else {
         if answer_phone {
-            println!("a webcam session is already running; it answers the phone");
+            logln!("a webcam session is already running; it answers the phone");
             return Ok(0);
         }
         bail!("a webcam session is already running (pid {:?}); stop it with --stop", running_pid());
@@ -645,16 +653,16 @@ fn run_session(answer_phone: bool, out: Output, size: (i32, i32), quality: proto
         libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
     }
-    println!("output: {}", out.describe());
+    logln!("output: {}", out.describe());
     if out == Output::PipeWire {
-        println!("(no v4l2loopback device; run with --check for the setup commands)");
+        logln!("(no v4l2loopback device; run with --check for the setup commands)");
     }
     let mut s = if answer_phone {
-        println!("answering the phone's webcam request");
+        logln!("answering the phone's webcam request");
         d.send(proto::handshake_reply());
         Session::new(d, out, size, Phase::Starting, quality)
     } else {
-        println!("asking the phone to start its camera");
+        logln!("asking the phone to start its camera");
         d.send(proto::pc_request());
         Session::new(d, out, size, Phase::Requested, quality)
     };
@@ -691,7 +699,7 @@ fn run_session(answer_phone: bool, out: Output, size: (i32, i32), quality: proto
 
 fn test_pattern(out: Output, size: (i32, i32), secs: u64) -> Result<i32> {
     gst::init()?;
-    println!("test pattern → {} for {secs} s", out.describe());
+    logln!("test pattern → {} for {secs} s", out.describe());
     let desc = format!(
         "videotestsrc is-live=true pattern=smpte ! video/x-raw,width=1280,height=720,framerate=30/1 ! identity name=dec ! {}",
         output_chain(&out, size)
@@ -714,18 +722,73 @@ fn test_pattern(out: Output, size: (i32, i32), secs: u64) -> Result<i32> {
             break;
         }
         if last.elapsed() >= STATS_EVERY {
-            println!("{}", stats.line(last.elapsed().as_secs_f64()));
+            logln!("{}", stats.line(last.elapsed().as_secs_f64()));
             last = Instant::now();
         }
     }
-    println!("{}", stats.line(last.elapsed().as_secs_f64().max(0.001)));
+    logln!("{}", stats.line(last.elapsed().as_secs_f64().max(0.001)));
     pipeline.set_state(gst::State::Null)?;
     Ok(code)
 }
 
-fn check(out: &Output) -> i32 {
-    println!("frames would go to: {}", out.describe());
+const CHECK_ELEMENTS: [&str; 7] = ["webrtcbin", "nicesrc", "rtph264depay", "h264parse", "avdec_h264", "v4l2sink", "pipewiresink"];
+
+fn check(kind: &str, device: Option<&std::path::Path>, json_out: bool) -> i32 {
     let devices = output::loopback_devices();
+    let chosen = output::choose(kind, device);
+    let gst_ok = gst::init().is_ok();
+    let decoder = if gst_ok { pick_decoder() } else { "avdec_h264".to_owned() };
+    let has = |name: &str| gst_ok && gst::ElementFactory::find(name).is_some();
+    let has_decoder = has("vah264dec") || has("avdec_h264") || has(&decoder);
+    let sink_ok = match &chosen {
+        Ok(Output::V4l2 { .. }) => has("v4l2sink"),
+        Ok(Output::PipeWire) => has("pipewiresink"),
+        Ok(Output::Discard) => true,
+        Err(_) => false,
+    };
+    let core_ok = has("webrtcbin") && has("nicesrc") && has("rtph264depay") && has("h264parse") && has_decoder && sink_ok;
+
+    if json_out {
+        let (out_kind, dev_path, dev_label, desc, err) = match &chosen {
+            Ok(Output::V4l2 { device, label }) => ("v4l2", Some(device.display().to_string()), Some(label.clone()), Some(chosen.as_ref().unwrap().describe()), None),
+            Ok(Output::PipeWire) => ("pipewire", None, None, Some(chosen.as_ref().unwrap().describe()), None),
+            Ok(Output::Discard) => ("none", None, None, Some(chosen.as_ref().unwrap().describe()), None),
+            Err(e) => (kind, None, None, None, Some(e.to_string().lines().next().unwrap_or("unavailable").to_owned())),
+        };
+        let devs_json: Vec<Value> = devices
+            .iter()
+            .map(|(d, l)| json!({ "device": d.display().to_string(), "label": l }))
+            .collect();
+        let mut elems = serde_json::Map::new();
+        for e in ["webrtcbin", "nicesrc", "rtph264depay", "h264parse", "vah264dec", "avdec_h264", "v4l2sink", "pipewiresink"] {
+            elems.insert(e.to_owned(), Value::Bool(has(e)));
+        }
+        println!(
+            "{}",
+            json!({
+                "output": out_kind,
+                "device": dev_path,
+                "label": dev_label,
+                "description": desc,
+                "error": err,
+                "loopbackDevices": devs_json,
+                "v4l2loopbackLoaded": output::v4l2loopback_loaded(),
+                "secureBootEnabled": output::secure_boot_enabled(),
+                "elements": elems,
+                "ready": core_ok,
+                "runningPid": running_pid(),
+            })
+        );
+        return if chosen.is_ok() && core_ok { 0 } else { 1 };
+    }
+
+    match &chosen {
+        Ok(out) => println!("frames would go to: {}", out.describe()),
+        Err(e) => {
+            eprintln!("Error: {e}");
+            return 1;
+        }
+    }
     if devices.is_empty() {
         println!("\n{}", output::SETUP_HINT);
     } else {
@@ -733,11 +796,11 @@ fn check(out: &Output) -> i32 {
             println!("  v4l2loopback device: {} \"{label}\"", dev.display());
         }
     }
-    if gst::init().is_ok() {
-        let decoder = pick_decoder();
-        for e in ["webrtcbin", "nicesrc", "rtph264depay", "h264parse", decoder.as_str(), "v4l2sink", "pipewiresink"] {
-            println!("  {e:<14} {}", if gst::ElementFactory::find(e).is_some() { "ok" } else { "MISSING" });
+    if gst_ok {
+        for e in CHECK_ELEMENTS {
+            println!("  {e:<14} {}", if has(e) { "ok" } else { "MISSING" });
         }
+        println!("  {:<14} {}", "vah264dec", if has("vah264dec") { "ok (hardware)" } else { "missing (using software decode)" });
     }
     match running_pid() {
         Some(pid) => println!("a session is running (pid {pid})"),
@@ -766,15 +829,47 @@ fn stop_running() -> Result<i32> {
     bail!("pid {pid} did not stop within 5 s")
 }
 
-/// `quality` from `$XDG_CONFIG_HOME/smartconnect-linux/webcam.json` (shared with the GUI and the
-/// Noctalia plugin), so sessions the daemon starts from the phone's tile use it too.
-fn configured_quality() -> Option<proto::Quality> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
+/// Shared settings from `$XDG_CONFIG_HOME/smartconnect-linux/webcam.json`, read when CLI flags and
+/// environment variables don't override them.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct WebcamConfig {
+    quality: Option<proto::Quality>,
+    output: Option<String>,
+    device: Option<PathBuf>,
+}
+
+fn parse_webcam_config(text: &str) -> WebcamConfig {
+    let Ok(v) = serde_json::from_str::<Value>(text) else {
+        return WebcamConfig::default();
+    };
+    let quality = v.get("quality").and_then(Value::as_str).and_then(proto::Quality::parse);
+    let output = v
+        .get("output")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| matches!(*s, "auto" | "v4l2" | "pipewire" | "none"))
+        .map(str::to_owned);
+    let device = v
+        .get("device")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    WebcamConfig { quality, output, device }
+}
+
+fn load_webcam_config() -> WebcamConfig {
+    let Some(base) = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    let text = std::fs::read_to_string(base.join("smartconnect-linux").join("webcam.json")).ok()?;
-    let v: Value = serde_json::from_str(&text).ok()?;
-    proto::Quality::parse(v.get("quality")?.as_str()?)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    else {
+        return WebcamConfig::default();
+    };
+    let Ok(text) = std::fs::read_to_string(base.join("smartconnect-linux").join("webcam.json")) else {
+        return WebcamConfig::default();
+    };
+    parse_webcam_config(&text)
 }
 
 fn parse_size(s: &str) -> Result<(i32, i32)> {
@@ -784,12 +879,21 @@ fn parse_size(s: &str) -> Result<(i32, i32)> {
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let cfg = load_webcam_config();
     let mut mode = "--start".to_owned();
-    let mut kind = std::env::var("SMARTCONNECT_WEBCAM_OUTPUT").unwrap_or_else(|_| "auto".into());
-    let mut device = std::env::var_os("SMARTCONNECT_WEBCAM_DEVICE").map(PathBuf::from);
+    let mut kind = std::env::var("SMARTCONNECT_WEBCAM_OUTPUT")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or(cfg.output)
+        .unwrap_or_else(|| "auto".into());
+    let mut device = std::env::var_os("SMARTCONNECT_WEBCAM_DEVICE")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or(cfg.device);
     let mut size = (1280, 720);
     let mut number: Option<i64> = None;
-    let mut quality = configured_quality().unwrap_or(proto::Quality::High);
+    let mut json_out = false;
+    let mut quality = cfg.quality.unwrap_or(proto::Quality::High);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -800,6 +904,7 @@ fn main() -> Result<()> {
                 let q = it.next().context("--quality needs low|medium|high|max")?;
                 quality = proto::Quality::parse(q).with_context(|| format!("unknown quality {q:?}: use low|medium|high|max"))?;
             }
+            "--json" => json_out = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -814,7 +919,7 @@ fn main() -> Result<()> {
             run_session(mode == "--answer", out, size, quality)?
         }
         "--stop" => stop_running()?,
-        "--check" => check(&output::choose(&kind, device.as_deref())?),
+        "--check" => check(&kind, device.as_deref(), json_out),
         "--test-pattern" => test_pattern(output::choose(&kind, device.as_deref())?, size, number.unwrap_or(10).max(1) as u64)?,
         "--switch-camera" | "--torch" | "--cameras" | "--zoom" => {
             let msg = match mode.as_str() {
@@ -829,4 +934,22 @@ fn main() -> Result<()> {
         other => bail!("unknown option {other}\n{USAGE}"),
     };
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_shared_webcam_config() {
+        let cfg = parse_webcam_config(r#"{"quality":"max","output":"pipewire","device":"/dev/video10"}"#);
+        assert_eq!(cfg.quality, Some(proto::Quality::Max));
+        assert_eq!(cfg.output.as_deref(), Some("pipewire"));
+        assert_eq!(cfg.device, Some(PathBuf::from("/dev/video10")));
+
+        // Unknown values are ignored instead of failing.
+        let bad = parse_webcam_config(r#"{"quality":"ultra","output":"bogus","device":""}"#);
+        assert_eq!(bad, WebcamConfig::default());
+        assert_eq!(parse_webcam_config("not json"), WebcamConfig::default());
+    }
 }

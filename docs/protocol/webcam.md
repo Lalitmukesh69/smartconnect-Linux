@@ -229,6 +229,10 @@ PC → phone, acted on when `data.cmd` is 0 or 1 (OBSERVED, phone app):
   extension, decodes, and converts to a fixed 1280x720 YUY2 30 fps stream. It writes to a
   v4l2loopback device (only devices under `/sys/devices/virtual`, so a real camera is never
   overwritten) or, without one, offers a PipeWire `Video/Source` node with the camera role.
+- Settings (`quality`, `output`, `device`) are read from `$XDG_CONFIG_HOME/smartconnect-linux/webcam.json`
+  (shared with the GTK app's *Webcam* page and the Noctalia plugin) unless overridden by environment
+  variables or CLI flags. `--check --json` reports output readiness, loopback devices, Secure Boot
+  state, and GStreamer element availability.
 - It sends `cmd 13` every 10 s and offers only UDP IPv4 candidates on the phone's /24 (taken from the
   start message's `url`).
 
