@@ -27,8 +27,10 @@
   <developer id="io.github.lalitmukesh69">
     <name>Lalit mukesh</name>
   </developer>
-  <url type="homepage">https://github.com/Lalitmukesh69/smartconnect-linux-but-better</url>
-  <url type="bugtracker">https://github.com/Lalitmukesh69/smartconnect-linux-but-better/issues</url>
+  <url type="homepage">https://lalitmukesh69.github.io/smartconnect-Linux/</url>
+  <url type="vcs-browser">https://github.com/Lalitmukesh69/smartconnect-Linux</url>
+  <url type="bugtracker">https://github.com/Lalitmukesh69/smartconnect-Linux/issues</url>
+  <url type="help">https://github.com/Lalitmukesh69/smartconnect-Linux/blob/main/docs/index.md</url>
   <categories>
     <category>Network</category>
     <category>Utility</category>
@@ -37,9 +39,20 @@
   <keywords>
     <keyword>motorola</keyword>
     <keyword>smartconnect</keyword>
+    <keyword>smart-connect</keyword>
+    <keyword>ready-for</keyword>
     <keyword>mirror</keyword>
     <keyword>companion</keyword>
     <keyword>phone</keyword>
+    <keyword>wayland</keyword>
+    <keyword>webcam</keyword>
+    <keyword>pipewire</keyword>
+    <keyword>v4l2loopback</keyword>
+    <keyword>crosscontrol</keyword>
+    <keyword>virtual-display</keyword>
+    <keyword>clipboard</keyword>
+    <keyword>notifications</keyword>
+    <keyword>file-sharing</keyword>
   </keywords>
   <provides>
     <binary>smartconnect-gui</binary>

@@ -89,7 +89,7 @@ the `PATH` Noctalia runs with.
   }
   ```
 
-- Phone as a webcam: `v4l2loopback`.
+- Phone as a webcam: `v4l2loopback` (optional; without it PipeWire-aware apps like OBS, Firefox and Chromium still see the camera on Wayland/niri; on Fedora with Secure Boot, enroll an akmods MOK key first).
 
   ```sh
   sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="Phone Camera" exclusive_caps=1

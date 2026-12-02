@@ -318,8 +318,9 @@ ${C_SAY}Optional setup that needs root (not done by this script):${C_OFF}
         off
     }
 
-  Phone as a webcam: v4l2loopback.
-    sudo pacman -S --needed v4l2loopback-dkms linux-headers   # or your distribution's package
+  Phone as a webcam: v4l2loopback (optional; without it PipeWire-aware apps like OBS, Firefox and Chromium still see it):
+    sudo pacman -S --needed v4l2loopback-dkms linux-headers   # Arch
+    sudo dnf install -y akmod-v4l2loopback v4l2loopback kernel-devel   # Fedora (RPM Fusion; sign or disable Secure Boot)
     sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="Phone Camera" exclusive_caps=1
     echo v4l2loopback | sudo tee /etc/modules-load.d/v4l2loopback.conf
     echo 'options v4l2loopback devices=1 video_nr=10 card_label="Phone Camera" exclusive_caps=1' | sudo tee /etc/modprobe.d/v4l2loopback.conf
