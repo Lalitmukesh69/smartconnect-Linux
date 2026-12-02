@@ -111,15 +111,16 @@ def main():
             fail(f"Missing firewall block with data-name='{name}'")
     success("All distribution command bindings (Fedora, Ubuntu, Arch) verified.")
 
-    # 7. SEO Meta tags
+    # 7. SEO Meta tags & assets
     required_tags = [
         '<meta name="description"',
         '<meta name="keywords"',
         '<meta name="author"',
         '<meta name="robots"',
-        '<link rel="canonical"',
+        '<link rel="canonical" href="https://lalitmukesh69.github.io/smartconnect-Linux/"',
         '<meta property="og:title"',
         '<meta property="og:description"',
+        '<meta property="og:url" content="https://lalitmukesh69.github.io/smartconnect-Linux/"',
         '<meta property="og:image"',
         '<meta name="twitter:card"',
         '<meta name="twitter:title"',
@@ -127,7 +128,12 @@ def main():
     for tag in required_tags:
         if tag not in html:
             fail(f"Missing required SEO tag: {tag}")
-    success("All required SEO and Open Graph metadata tags verified.")
+    if "smartconnect-linux-but-better" in html:
+        fail("Website HTML still contains legacy smartconnect-linux-but-better URL.")
+    for extra in ["robots.txt", "sitemap.xml", "llms.txt", "og-image.png", "icon.png"]:
+        if not (REPO_ROOT / "Website" / extra).exists():
+            fail(f"Missing Website/{extra}")
+    success("All required SEO tags, canonical URLs, and crawler assets verified.")
 
     print("\n\033[92mAll website verification checks passed successfully!\033[0m")
 

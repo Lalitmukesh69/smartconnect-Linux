@@ -112,6 +112,17 @@ def main():
     shutil.copyfile(INDEX_PATH, ALT_PATH)
     print("✓ Updated Website/index.html and synced Website/Install Smart Connect for Linux.html")
 
+    # Update sitemap.xml lastmod date if present
+    sitemap_path = REPO_ROOT / "Website" / "sitemap.xml"
+    if sitemap_path.exists():
+        import datetime
+        today = datetime.date.today().isoformat()
+        sm = sitemap_path.read_text(encoding="utf-8")
+        sm_new = re.sub(r'<lastmod>[^<]+</lastmod>', f'<lastmod>{today}</lastmod>', sm)
+        if sm_new != sm:
+            sitemap_path.write_text(sm_new, encoding="utf-8")
+            print(f"✓ Updated Website/sitemap.xml lastmod to {today}")
+
     # Run verification
     import subprocess
     print("\nRunning verification...")

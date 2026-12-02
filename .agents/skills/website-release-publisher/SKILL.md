@@ -9,7 +9,7 @@ description: >-
 # Website Release Publisher & Documentation System
 
 This skill defines the end-to-end operational system and automated tooling for maintaining, updating, and publishing the official **Smart Connect for Linux** installation website hosted on GitHub Pages:
-`https://lalitmukesh69.github.io/smartconnect-linux-but-better/`
+`https://lalitmukesh69.github.io/smartconnect-Linux/`
 
 ---
 
@@ -106,7 +106,7 @@ Checks enforced:
 Verify that the GitHub repository homepage and SEO topics are up to date:
 ```bash
 gh repo edit \
-  --homepage "https://lalitmukesh69.github.io/smartconnect-linux-but-better/" \
+  --homepage "https://lalitmukesh69.github.io/smartconnect-Linux/" \
   --add-topic "smart-connect" \
   --add-topic "motorola" \
   --add-topic "motorola-ready-for" \
@@ -135,7 +135,7 @@ gh run watch $(gh run list --workflow="Deploy Website to GitHub Pages" --limit 1
 
 Verify live HTTP response:
 ```bash
-curl -ILs "https://lalitmukesh69.github.io/smartconnect-linux-but-better/" | head -n 10
+curl -ILs "https://lalitmukesh69.github.io/smartconnect-Linux/" | head -n 10
 ```
 
 ---
