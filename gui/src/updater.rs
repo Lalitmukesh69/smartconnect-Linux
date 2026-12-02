@@ -21,9 +21,9 @@ use crate::components::{
 use crate::theme::{IconKind, ModernIcon};
 use crate::tokens::*;
 
-pub const GITHUB_REPO: &str = "Lalitmukesh69/smartconnect-linux-but-better";
-pub const GITHUB_RELEASES_URL: &str = "https://api.github.com/repos/Lalitmukesh69/smartconnect-linux-but-better/releases";
-pub const GITHUB_LATEST_URL: &str = "https://api.github.com/repos/Lalitmukesh69/smartconnect-linux-but-better/releases/latest";
+pub const GITHUB_REPO: &str = "Lalitmukesh69/smartconnect-Linux";
+pub const GITHUB_RELEASES_URL: &str = "https://api.github.com/repos/Lalitmukesh69/smartconnect-Linux/releases";
+pub const GITHUB_LATEST_URL: &str = "https://api.github.com/repos/Lalitmukesh69/smartconnect-Linux/releases/latest";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseAsset {

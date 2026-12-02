@@ -433,8 +433,8 @@ impl DeveloperProfile {
             updated_at: String::new(),
             repos: vec![
                 DeveloperRepo {
-                    name: "smartconnect-linux-but-better".into(),
-                    html_url: "https://github.com/Lalitmukesh69/smartconnect-linux-but-better".into(),
+                    name: "smartconnect-Linux".into(),
+                    html_url: "https://github.com/Lalitmukesh69/smartconnect-Linux".into(),
                     description: Some("Enhanced GTK4/libadwaita user interface and desktop experience for smartconnect-linux".into()),
                     language: Some("Rust".into()),
                     stargazers_count: 1,
@@ -545,7 +545,7 @@ pub fn parse_github_response(user_json: &str, repos_json: Option<&str>) -> Resul
                     stargazers_count: r.stargazers_count,
                 })
                 .collect();
-            filtered.sort_by_key(|r| if r.name == "smartconnect-linux-but-better" { 0 } else { 1 });
+            filtered.sort_by_key(|r| if r.name == "smartconnect-Linux" { 0 } else { 1 });
             filtered.truncate(3);
             filtered
         })
@@ -1202,7 +1202,7 @@ mod tests {
         }"#;
         let repos = r#"[
             {"name":"other","html_url":"https://github.com/Lalitmukesh69/other","description":null,"language":"TypeScript","stargazers_count":0,"fork":false},
-            {"name":"smartconnect-linux-but-better","html_url":"https://github.com/Lalitmukesh69/smartconnect-linux-but-better","description":"UI redesign","language":"Rust","stargazers_count":1,"fork":false},
+            {"name":"smartconnect-Linux","html_url":"https://github.com/Lalitmukesh69/smartconnect-Linux","description":"UI redesign","language":"Rust","stargazers_count":1,"fork":false},
             {"name":"forked-repo","html_url":"https://github.com/Lalitmukesh69/forked-repo","description":"Fork","language":"C","stargazers_count":9,"fork":true}
         ]"#;
         let parsed = parse_github_response(user, Some(repos)).unwrap();
@@ -1213,7 +1213,7 @@ mod tests {
         assert_eq!(parsed.website_url().as_deref(), Some("https://m.lalitm.me"));
         assert_eq!(parsed.twitter_url().as_deref(), Some("https://x.com/lalit73483"));
         assert_eq!(parsed.repos.len(), 2);
-        assert_eq!(parsed.repos[0].name, "smartconnect-linux-but-better");
+        assert_eq!(parsed.repos[0].name, "smartconnect-Linux");
     }
 
     #[test]

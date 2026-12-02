@@ -4,6 +4,11 @@ version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "smartconnectd: unofficial Linux peer for the Motorola Smart Connect phone app (pairing, sessions, notifications, clipboard, SMS, control socket for the helpers)"
+homepage = "https://lalitmukesh69.github.io/smartconnect-Linux/"
+repository = "https://github.com/Lalitmukesh69/smartconnect-Linux"
+readme = "README.md"
+keywords = ["motorola", "smart-connect", "wayland", "mirror", "linux"]
+categories = ["network-programming", "os::linux-apis"]
 
 # The daemon is the root package. Each helper and front-end is a member crate with its own binary;
 # `cargo build --release --workspace` builds them all into one target directory, next to each other,

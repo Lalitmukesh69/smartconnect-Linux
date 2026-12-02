@@ -2962,8 +2962,8 @@ impl Ui {
             .version(env!("CARGO_PKG_VERSION"))
             .developer_name("Lalit mukesh (@Lalitmukesh69)")
             .comments("Pair, mirror, stream apps, share clipboard, forward notifications, and extend your desktop onto your Motorola phone.")
-            .website("https://github.com/Lalitmukesh69/smartconnect-linux-but-better")
-            .issue_url("https://github.com/Lalitmukesh69/smartconnect-linux-but-better/issues")
+            .website("https://github.com/Lalitmukesh69/smartconnect-Linux")
+            .issue_url("https://github.com/Lalitmukesh69/smartconnect-Linux/issues")
             .license_type(gtk::License::Gpl30)
             .build();
         dialog.present(Some(&self.window));
