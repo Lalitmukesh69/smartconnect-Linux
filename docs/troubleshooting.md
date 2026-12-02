@@ -389,10 +389,21 @@ For GStreamer-level detail, run the viewer by hand with
 - **No camera shows up in your app:** start the webcam first, then the app. Many apps only list
   cameras at startup, and with `exclusive_caps=1` the loopback device only shows as a camera while a
   session streams.
-- **Only PipeWire-aware apps see it:** no v4l2loopback device was found, so the helper offered a
-  PipeWire camera instead. Load v4l2loopback (see [Installation](installation.md#v4l2loopback-for-the-phone-as-a-webcam)).
-- **`smartconnect-webcam --check`** shows the chosen output and checks the GStreamer elements.
-  `--test-pattern 10` tests the output without the phone.
+- **Only PipeWire-aware apps see it (including on niri):** no `v4l2loopback` device was found, so
+  the helper offered the PipeWire camera node `"Phone Camera (Smart Connect)"` instead.
+  - On `niri`, PipeWire + WirePlumber + `xdg-desktop-portal` expose this automatically (niri's
+    default `niri-portals.conf` uses `gtk` for access prompts). Use **OBS Studio** (PipeWire video
+    capture source), **Firefox** (`about:config` → `media.webrtc.camera.allow-pipewire` = `true`),
+    or **Chromium / Brave** (`chrome://flags` → `#enable-webrtc-pipewire-camera`).
+  - For Zoom, Discord, Slack, and default browser configs, install and load `v4l2loopback` (see
+    [Installation](installation.md#v4l2loopback-for-the-phone-as-a-webcam)).
+- **`modprobe v4l2loopback` fails with `Operation not permitted` / `Key was rejected by service` (Fedora):**
+  Secure Boot is enabled (`mokutil --sb-state`). Either enroll your akmods MOK signing key
+  (`sudo kmodgenca -a && sudo mokutil --import /etc/pki/akmods/certs/public_key.der`, reboot and
+  enroll), or disable Secure Boot.
+- **`smartconnect-webcam --check`** (`--json` for machine-readable diagnostics) shows the chosen
+  output, Secure Boot state, and GStreamer elements. `--test-pattern 10` tests the output without
+  the phone (also available via **Test pattern** on the GTK app's *Webcam* page).
 - **`--device /dev/videoN` is refused:** the helper only writes to virtual loopback devices, never
   to a real camera.
 

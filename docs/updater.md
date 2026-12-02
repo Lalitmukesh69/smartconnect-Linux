@@ -7,7 +7,7 @@ Smart Connect for Linux includes an in-app software update system that directly 
 ## ⚡ Overview
 
 The update system queries the GitHub Releases API for:
-`https://api.github.com/repos/Lalitmukesh69/smartconnect-linux-but-better/releases/latest`
+`https://api.github.com/repos/Lalitmukesh69/smartconnect-Linux/releases/latest`
 
 When a new version tag (e.g. `v0.2.0`) is published with compiled binaries, the app:
 1. Notifies the user via an in-app banner or modal dialog.

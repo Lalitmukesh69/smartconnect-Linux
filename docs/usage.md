@@ -26,8 +26,8 @@ Status keys used on this page, the same as in the [README](../README.md#feature-
 | Front-end | What it can do |
 |---|---|
 | The Smart Connect app on the phone | Pair (scan the QR), Connect, Disconnect, and the tiles on the PC's device page (App streaming, Cross Control, PC lock, Hotspot, Webcam). Starting the PC's screen on the phone. |
-| GTK app (`smartconnect-gui`, **Smart Connect** in the app launcher) | A collapsible `272 px` monochrome sidebar holds the brand badge, an **endpoint switcher** (*Pair new phone…*, *Preferences*, *Connect/Disconnect*), grouped workspace navigation (*Phone*, *Apps*, *Display*, *Files*, *Notifications*), and link footer. A sticky breadcrumb header exposes the `Ctrl+K` **Command Palette** (view switching, quick actions, and phone app launcher search), **Endpoint Telemetry**, Connect/Disconnect CTA, and the **☰** menu (*Pair new phone…*, *Preferences*, *Keyboard Shortcuts*, *About Smart Connect*, *Quit* `Ctrl+Q`). *Phone*: Bento identity card with wallpaper/monogram, inline local nickname rename (`deviceAlias`), **Mirror screen** / **Telemetry** / **Connect** / **Pair a phone**, unread-messages shortcut, 4-column telemetry tiles, Cross Control quick-launch Bento, and *System Continuity* cards (recent app stream, mount path, shared folder). *Apps*: search (`Ctrl+F`), Recent chips, and icon grid. *Display*: Cross Control mode cards, phone edge/span editor, and screen-sharing layout/settings. *Files*: phone storage mount card, quick folders, storage location/auto-mount, and PC folder sharing. *Notifications*: grouped under *Today* with reply boxes, **⋯** actions (*Open on phone*, *Dismiss*, *Mute app*), and *Muted apps*. Window size, maximized state, active tab, local `deviceAlias`, and background-close preference are saved in `gui.json`. |
-| Noctalia plugin | Bar pill with battery level. Panel with the phone card (wallpaper, battery, signal, unread count), Connect/Disconnect, the pairing QR, Mirror screen, Cross Control with an edge selector, Phone as display with an Extend/Duplicate switch, a Phone files tile (mount, open, unmount), and recent notifications with reply boxes and mute buttons. Settings for the display, the phone files and the muted apps. An [IPC target](#noctalia-ipc) for keybindings. |
+| GTK app (`smartconnect-gui`, **Smart Connect** in the app launcher) | A collapsible `272 px` monochrome sidebar holds the brand badge, an **endpoint switcher** (*Pair new phone…*, *Preferences*, *Connect/Disconnect*), grouped workspace navigation (*Phone*, *Apps*, *Display*, *Webcam*, *Files*, *Notifications*), and link footer. A sticky breadcrumb header exposes the `Ctrl+K` **Command Palette** (view switching, quick actions, and phone app launcher search), **Endpoint Telemetry**, Connect/Disconnect CTA, and the **☰** menu (*Pair new phone…*, *Preferences*, *Keyboard Shortcuts*, *About Smart Connect*, *Quit* `Ctrl+Q`). *Phone*: Bento identity card with wallpaper/monogram, inline local nickname rename (`deviceAlias`), **Mirror screen** / **Telemetry** / **Connect** / **Pair a phone**, unread-messages shortcut, 4-column telemetry tiles, Cross Control quick-launch Bento, and *System Continuity* cards (recent app stream, webcam, mount path, shared folder). *Apps*: search (`Ctrl+F`), Recent chips, and icon grid. *Display*: Cross Control mode cards, phone edge/span editor, and screen-sharing layout/settings. *Webcam*: start/stop, 10 s test pattern, live camera flip/torch/zoom, shared quality/output settings, and `v4l2loopback`/PipeWire/Secure Boot diagnostics. *Files*: phone storage mount card, quick folders, storage location/auto-mount, and PC folder sharing. *Notifications*: grouped under *Today* with reply boxes, **⋯** actions (*Open on phone*, *Dismiss*, *Mute app*), and *Muted apps*. Window size, maximized state, active tab, local `deviceAlias`, and background-close preference are saved in `gui.json`. |
+| Noctalia plugin | Bar pill with battery level. Panel with the phone card (wallpaper, battery, signal, unread count), Connect/Disconnect, the pairing QR, Mirror screen, Cross Control with an edge selector, Phone as display with an Extend/Duplicate switch, Phone files (mount, open, unmount), Phone webcam (start/stop, quality/camera flip chip), and recent notifications with reply boxes and mute buttons. Settings for display, webcam, phone files, and muted apps. An [IPC target](#noctalia-ipc) for keybindings. |
 | CLI | `smartconnectd` with `status`, `subscribe`, `connect`, `disconnect` or `pair`, plus the helper programs. See the [reference](#command-line-reference). |
 | Your own scripts | The [control socket API](control-socket-api.md). |
 
@@ -661,32 +661,41 @@ or fails within 20 s, the daemon tells the phone to stop waiting. The helper's o
 ## Phone as a webcam
 
 Status: ✅ verified on a phone (including switching between the front and back camera); the quality
-setting is 🟡 not verified yet
+setting and GTK / Noctalia controls are 🟡 not verified on a phone yet
 
 `smartconnect-webcam` makes the phone's camera available as a Linux webcam. The phone streams H.264
 over WebRTC straight to the helper, which decodes it to 1280x720 YUY2 at 30 fps. The frames go to a
 `v4l2loopback` device, so every V4L2 app sees a camera, or, when no loopback device exists, to a
-PipeWire camera node named "Phone Camera (Smart Connect)".
+PipeWire camera node named `"Phone Camera (Smart Connect)"`.
 
+- **GTK app:** the *Webcam* tab (or the *Phone webcam* row under *Continuity* on the *Phone* tab).
+  Click **Start** / **Stop**, **Test pattern** (10 s test stream with no phone needed), **Flip camera**,
+  **Toggle** torch, or adjust **Zoom** while streaming. Setup hints show `v4l2loopback` status,
+  Secure Boot notes, and PipeWire browser flags when `v4l2loopback` isn't loaded.
+- **Noctalia:** **Phone webcam** in the panel (shows quality when idle and **Flip camera** on the chip
+  while streaming), *Phone webcam* settings under plugin *Settings*, and IPC
+  `qs -c noctalia-shell ipc call plugin:smart-connect webcam toggle` (see [Noctalia IPC](#noctalia-ipc)).
 - **From the phone:** tap the **Webcam** tile. The daemon starts `smartconnect-webcam --answer`,
   which logs to `$XDG_RUNTIME_DIR/smartconnectd/smartconnect-webcam.log`.
-- **From the PC:**
+- **From the PC (CLI):**
 
   ```sh
   smartconnect-webcam --check            # where frames would go, and a GStreamer element check
+  smartconnect-webcam --check --json     # machine-readable status (used by the GTK app)
   smartconnect-webcam --test-pattern 10  # 10 s of test pattern into the output, no phone needed
   smartconnect-webcam                    # start the phone camera; Ctrl+C or --stop ends it
   smartconnect-webcam --switch-camera    # also: --torch, --zoom N, --cameras
   ```
 
-- **Quality:** the phone always sends 1280x720 at 30 fps in this mode; no command changes the
-  resolution or frame rate, so 60 fps isn't possible. What the PC controls is the bitrate the phone
-  may encode at: `--quality low|medium|high|max` (1.5, 4, 8 or 15 Mbit/s at most; default `high`).
-  Sessions the daemon starts from the phone's tile read it from
-  `~/.config/smartconnect-linux/webcam.json`:
+- **Shared settings (`~/.config/smartconnect-linux/webcam.json`):** the phone always sends 1280x720
+  at 30 fps in this mode; no command changes the resolution or frame rate, so 60 fps isn't possible.
+  What the PC controls is the encoder bitrate (`quality`: `low` 1.5, `medium` 4, `high` 8, `max`
+  15 Mbit/s; default `high`) and the output backend (`output`: `auto`, `v4l2`, `pipewire`; optional
+  `device`: `"/dev/videoN"` or `null`). Both the GTK app and Noctalia plugin read and write this file,
+  so sessions started from the phone's tile or CLI use the same choices:
 
   ```json
-  {"quality": "max"}
+  {"quality": "high", "output": "auto", "device": null}
   ```
 
   The phone may cap the bitrate below the chosen maximum.
@@ -697,16 +706,18 @@ PipeWire camera node named "Phone Camera (Smart Connect)".
   apps only list cameras when they start, and with `exclusive_caps=1` the loopback device only
   appears as a camera while a session streams.
 - The helper only ever writes to virtual (loopback) video devices, never to a real camera.
-- For a camera that every app sees, load v4l2loopback first (this needs root; making it permanent
-  is described in [Installation](installation.md#v4l2loopback-for-the-phone-as-a-webcam), and
-  `smartconnect-webcam --check` prints the same commands):
+- For a camera that every app sees (including Zoom, Discord, Slack, and default browser configs),
+  load `v4l2loopback` first (setup and Fedora Secure Boot notes in
+  [Installation](installation.md#v4l2loopback-for-the-phone-as-a-webcam)):
 
   ```sh
   sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="Phone Camera" exclusive_caps=1
   ```
 
-  Without it, the camera is only offered as a PipeWire camera, which only PipeWire-aware apps see.
-  All options are in the [reference](#smartconnect-webcam).
+  Without it (for example out of the box on niri), the camera is offered as a PipeWire camera node,
+  which OBS Studio, Firefox (`media.webrtc.camera.allow-pipewire`), and Chromium/Brave
+  (`#enable-webrtc-pipewire-camera`) can use directly. All options are in the
+  [reference](#smartconnect-webcam).
 
 ## Browsing the phone's files
 
@@ -985,9 +996,10 @@ Ctrl+C (SIGINT or SIGTERM) ends the session. The last WebRTC offer and answer ar
 ### `smartconnect-webcam`
 
 ```
-smartconnect-webcam [--start | --stop | --check | --test-pattern [SECONDS]
+smartconnect-webcam [--start | --stop | --check [--json] | --test-pattern [SECONDS]
                      | --switch-camera | --torch | --zoom N | --cameras]
                     [--output auto|v4l2|pipewire|none] [--device /dev/videoN] [--size WxH]
+                    [--quality low|medium|high|max]
 ```
 
 | Option | Meaning |
@@ -995,11 +1007,12 @@ smartconnect-webcam [--start | --stop | --check | --test-pattern [SECONDS]
 | `--start` (default) | Ask the phone to start its camera and serve it as a webcam until stopped (Ctrl+C, `--stop`, or Stop on the phone). |
 | `--answer` | Answer the phone's own request (its Webcam tile). The daemon runs this. |
 | `--stop` | Stop the running webcam session. |
-| `--check` | Show where frames would go and how to set up v4l2loopback. |
+| `--check` (`--json`) | Show where frames would go and how to set up v4l2loopback (`--json` emits structured status for front-ends, including Secure Boot and GStreamer checks). |
 | `--test-pattern [S]` | Feed a test pattern to the output for S seconds (default 10), no phone needed. |
 | `--switch-camera`, `--torch`, `--zoom N`, `--cameras` | Front/back camera, the phone's light, zoom level (0 = none), and the phone's camera state. |
-| `--output` | `auto` (default): v4l2loopback when present, else PipeWire. `none` decodes only. |
-| `--device /dev/videoN` | A specific loopback device. Real cameras are refused. |
+| `--output` | `auto` (default): v4l2loopback when present, else PipeWire. `none` decodes only. Defaults to `webcam.json` `output`. |
+| `--device /dev/videoN` | A specific loopback device. Real cameras are refused. Defaults to `webcam.json` `device`. |
+| `--quality` | `low`, `medium`, `high` (default), or `max` encoder bitrate (`webcam.json` `quality`). |
 | `--size WxH` | Output size (default 1280x720). |
 
 Environment variables: `SMARTCONNECT_WEBCAM_OUTPUT` and `SMARTCONNECT_WEBCAM_DEVICE` (defaults for
@@ -1081,6 +1094,7 @@ qs -c noctalia-shell ipc call plugin:smart-connect mirror            # start or 
 qs -c noctalia-shell ipc call plugin:smart-connect display toggle    # phone as display on/off
 qs -c noctalia-shell ipc call plugin:smart-connect display start     # also: stop
 qs -c noctalia-shell ipc call plugin:smart-connect display extend    # also: duplicate
+qs -c noctalia-shell ipc call plugin:smart-connect webcam toggle     # phone webcam on/off (also: start, stop, switch, torch)
 ```
 
 `display extend` and `display duplicate` save that mode and start a session, restarting a running
@@ -1116,11 +1130,13 @@ Read by `smartconnectd`. The helpers it starts inherit its environment, so their
 |---|---|
 | `~/.local/share/smartconnect-linux/` | State (mode 0700): `identity.json`, `cert.pem`, `key.pem`, `paired.json`, `pairing-qr.svg`, `phone-endpoints.json`, `notif-mute.json`, `screencast-token`, and `sessions/` with `--session-log`. See [Security](security.md#data-on-disk). |
 | `~/.config/smartconnect-linux/display.json` | Phone-as-display settings, shared by the GTK app, the Noctalia plugin and `smartconnect-display`. |
+| `~/.config/smartconnect-linux/webcam.json` | Phone-webcam settings (`quality`, `output`, `device`), shared by the GTK app, the Noctalia plugin and `smartconnect-webcam`. |
 | `~/.config/smartconnect-linux/gui.json` | GTK app preferences. |
 | `$XDG_RUNTIME_DIR/smartconnectd.sock` | Daemon control socket. |
 | `$XDG_RUNTIME_DIR/smartconnect-mirror.sock` | Stream host socket. |
 | `$XDG_RUNTIME_DIR/smartconnectd/` | Notification icons, phone wallpaper, reply window, logs of the helpers the daemon started. |
 | `$XDG_RUNTIME_DIR/smartconnect-display.log` | Output of the phone display session started by the GTK app or the plugin. |
+| `$XDG_RUNTIME_DIR/smartconnect-webcam.log` | Output of the phone webcam session started by the GTK app or the plugin. |
 | `$XDG_RUNTIME_DIR/smartconnect-files.log` | Output of the `smartconnect-files mount` the GTK app started. |
 | `~/.local/share/smartconnect-linux/files-identity/` | `smartconnect-files`' own TLS certificate and key for File Station (mode 0700, files 0600). |
 | `$XDG_RUNTIME_DIR/smartconnect-{crosscontrol,display,webcam}.lock` | Single-instance locks (they hold the PID). |

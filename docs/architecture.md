@@ -464,7 +464,10 @@ in `.notes/`.
 Signalling for service 3 goes through `watch`/`send`. The phone's H.264 stream arrives directly over
 WebRTC and is decoded and scaled to 1280x720 YUY2. The frames are written to a v4l2loopback device
 (only virtual devices are accepted) or offered as a PipeWire camera node. A heartbeat every 10 s
-keeps the phone's 30 s watchdog happy. See [webcam](protocol/webcam.md) and `.notes/webcam.md`.
+keeps the phone's 30 s watchdog happy. Both the GTK app (*Webcam* tab) and Noctalia plugin manage
+detached sessions via `/proc`/`pgrep` and `smartconnect-webcam.lock`, sharing
+`~/.config/smartconnect-linux/webcam.json`. See [webcam](protocol/webcam.md), `.notes/webcam.md`,
+and `.notes/webcam-frontend-ui.md`.
 
 ## Files, sockets and ports
 
@@ -486,9 +489,10 @@ keeps the phone's 30 s watchdog happy. See [webcam](protocol/webcam.md) and `.no
 | App-icon cache | `$XDG_CACHE_HOME/smartconnect-linux/app-icons/` (`<iconName>` from the fex download, `<pkg>.png` from the stream host) | daemon, `smartconnect-fex`, mirror; read by the GTK app |
 | Runtime files | `$XDG_RUNTIME_DIR/smartconnectd/` (`icons/`, `phone-wallpaper.*`, `reply.qml`, logs of the helpers the daemon started) | daemon |
 | Display session log | `$XDG_RUNTIME_DIR/smartconnect-display.log` (sessions started by the GTK app or the plugin) | GTK app, Noctalia plugin |
+| Webcam session log | `$XDG_RUNTIME_DIR/smartconnect-webcam.log` (sessions started by the GTK app or the plugin) | GTK app, Noctalia plugin |
 | Display debug files | `$XDG_RUNTIME_DIR/smartconnect-display.{offer,answer}.sdp` | display |
 | State | `$XDG_DATA_HOME/smartconnect-linux/`, mode 0700 (identity, cert, keys, pairings, QR, endpoints, mute list, screencast token, and session logs with `--session-log`) | daemon, display |
-| Settings | `$XDG_CONFIG_HOME/smartconnect-linux/` (`display.json` shared by the GTK app, the plugin and the display helper; `gui.json` for the GTK app) | GTK app, Noctalia plugin, display |
+| Settings | `$XDG_CONFIG_HOME/smartconnect-linux/` (`display.json` and `webcam.json` shared by the GTK app, the plugin and the helpers; `gui.json` for the GTK app) | GTK app, Noctalia plugin, display, webcam |
 | Cache | `$XDG_CACHE_HOME/smartconnect/` (`apps.json`, `mirror-host.log`) | mirror, GTK app |
 
 Permissions and contents are covered in [Security](security.md#data-on-disk).

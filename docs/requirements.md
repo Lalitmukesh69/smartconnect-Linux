@@ -65,7 +65,7 @@ sudo ufw allow 2049/tcp comment 'Smart Connect File Sharing' # Optional
 
 | Feature | Requirement | Fallback Behavior |
 |---|---|---|
-| **HD Webcam** | `v4l2loopback` kernel module (`sudo modprobe v4l2loopback exclusive_caps=1 card_label="Smart Connect Phone Camera"`) | Falls back to native PipeWire virtual camera (compatible with OBS, Firefox, and Chromium). |
+| **HD Webcam** | `v4l2loopback` kernel module (`sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="Phone Camera" exclusive_caps=1`) | Falls back to native PipeWire virtual camera (works out of the box on Wayland/niri in OBS, Firefox with `media.webrtc.camera.allow-pipewire`, and Chromium with `#enable-webrtc-pipewire-camera`). |
 | **Second Monitor on niri** | `vkms` kernel module or HDMI dummy plug | Mirroring/Duplicate display works out of the box; Extend requires a virtual KMS output. |
 | **On-Screen Keyboard** | `wvkbd` installed in `PATH` | Direct touch input still works; typing on phone display uses compositor keyboard if available. |
 | **Background Reconnect** | Powered-on Bluetooth LE adapter | If Bluetooth is off or unavailable, opening the Smart Connect app on the phone immediately reconnects. |

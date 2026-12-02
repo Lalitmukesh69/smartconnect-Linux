@@ -33,7 +33,9 @@ Welcome to the documentation for **Smart Connect for Linux**. This guide provide
 
 ## 🔗 Project Links
 
-- **Source Code**: [GitHub Repository](https://github.com/Lalitmukesh69/smartconnect-linux-but-better)
-- **Issue Tracker**: [GitHub Issues](https://github.com/Lalitmukesh69/smartconnect-linux-but-better/issues)
+- **Source Code**: [GitHub Repository](https://github.com/Lalitmukesh69/smartconnect-Linux)
+- **Website & Install Guide**: [Installation Website](https://lalitmukesh69.github.io/smartconnect-Linux/)
+- **Releases**: [GitHub Releases](https://github.com/Lalitmukesh69/smartconnect-Linux/releases)
+- **Issue Tracker**: [GitHub Issues](https://github.com/Lalitmukesh69/smartconnect-Linux/issues)
 - **Contributing Guidelines**: [CONTRIBUTING.md](../CONTRIBUTING.md)
 - **Changelog**: [CHANGELOG.md](../CHANGELOG.md)

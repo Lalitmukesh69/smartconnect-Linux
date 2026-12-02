@@ -54,7 +54,7 @@ update-desktop-database -q ~/.local/share/applications 2>/dev/null || true
 
 **On-Screen Action:**
 - Show web browser open to:  
-  `https://github.com/Lalitmukesh69/smartconnect-linux-but-better`
+  `https://github.com/Lalitmukesh69/smartconnect-Linux`
 - Scroll briefly through the README, highlighting:
   - Stock Motorola Smart Connect pairing (zero phone-side modifications).
   - Modern GTK4/libadwaita dark UI.
@@ -120,8 +120,8 @@ This compiles and installs all 8 binaries (`smartconnectd`, `smartconnect-gui`, 
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/Lalitmukesh69/smartconnect-linux-but-better.git
-cd smartconnect-linux-but-better
+git clone https://github.com/Lalitmukesh69/smartconnect-Linux.git
+cd smartconnect-Linux
 
 # 2. Run the automated installer with service enablement
 ./packaging/install.sh --enable
@@ -152,7 +152,7 @@ If your viewers want an instant setup without waiting for Rust compilation, show
 ```bash
 # Download stripped release binary from v0.2.0
 curl -fsSL -o ~/.local/bin/smartconnect-gui \
-  https://github.com/Lalitmukesh69/smartconnect-linux-but-better/releases/download/v0.2.0/smartconnect-gui
+  https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.2.0/smartconnect-gui
 
 chmod +x ~/.local/bin/smartconnect-gui
 ```
@@ -262,8 +262,8 @@ sudo dnf install -y git gcc pkgconf-pkg-config dbus-devel wayland-devel avahi av
 sudo systemctl enable --now avahi-daemon bluetooth
 
 # --- 2. CLONE & INSTALL ---
-git clone https://github.com/Lalitmukesh69/smartconnect-linux-but-better.git
-cd smartconnect-linux-but-better
+git clone https://github.com/Lalitmukesh69/smartconnect-Linux.git
+cd smartconnect-Linux
 ./packaging/install.sh --enable
 
 # --- 3. FIREWALL ---

@@ -25,7 +25,7 @@ or KDE Discover.
 ### Build and Install
 
 > **Note:** Prebuilt `.flatpak` bundles are not attached to the
-> [Releases page](https://github.com/Lalitmukesh69/smartconnect-linux-but-better/releases) yet, so
+> [Releases page](https://github.com/Lalitmukesh69/smartconnect-Linux/releases) yet, so
 > build the bundle locally from the repository first.
 
 1. Build the bundle (outputs `dist/Smart_Connect-0.2.0-x86_64.flatpak` and `dist/dev.smartconnect.Linux.flatpak`):
@@ -53,7 +53,7 @@ distribution's versions. Built on Arch Linux with
 
 1. Build the AppImage locally with `./packaging/appimage/make-appimage.sh` (or download
    `Smart_Connect-<version>-anylinux-x86_64.AppImage` from the
-   [Releases page](https://github.com/Lalitmukesh69/smartconnect-linux-but-better/releases) once
+   [Releases page](https://github.com/Lalitmukesh69/smartconnect-Linux/releases) once
    prebuilt AppImages are published), make it executable
    (`chmod +x Smart_Connect-*.AppImage`, or *Executable as program* in the file manager's
    properties) and open it.
@@ -213,19 +213,31 @@ sudo apt install git build-essential pkg-config libdbus-1-dev libwayland-dev \
   libgtk-4-dev libadwaita-1-dev
 ```
 
-### Fedora (untested)
+### Fedora
 
 ```sh
 sudo dnf install git gcc pkgconf-pkg-config dbus-devel wayland-devel \
   avahi avahi-tools bluez wl-clipboard NetworkManager fuse3 \
   gstreamer1-devel gstreamer1-plugins-base-devel gstreamer1-plugins-bad-free-devel \
   gstreamer1-plugins-good gstreamer1-plugins-bad-free libnice-gstreamer1 \
+  gstreamer1-plugin-libav gstreamer1-plugin-pipewire \
   gtk4-devel libadwaita-devel
 ```
 
-Fedora's default repositories may not ship a working H.264 decoder. Use the loop above to check that
-`vah264dec` or `avdec_h264` exists. If neither does, the RPM Fusion GStreamer and VA driver packages
-provide one.
+Fedora's default repositories do not ship full H.264 VA-API drivers (`vah264dec`). Software
+decoding (`avdec_h264` from `gstreamer1-plugin-libav`) works out of the box for mirroring and
+webcam; if you want hardware H.264 decode/encode, enable RPM Fusion Free/Nonfree and install
+`mesa-va-drivers-freeworld` (AMD) or `intel-media-driver` and `gstreamer1-vaapi`.
+
+For `v4l2loopback` on Fedora (RPM Fusion Free):
+
+```sh
+sudo dnf install -y akmod-v4l2loopback v4l2loopback kernel-devel
+```
+
+If Secure Boot is enabled (`mokutil --sb-state`), sign the akmod module with an enrolled MOK key
+(`sudo kmodgenca -a && sudo mokutil --import /etc/pki/akmods/certs/public_key.der` and enroll on
+reboot) before running `modprobe v4l2loopback`.
 
 ## System services
 
@@ -508,10 +520,27 @@ instead of vkms: pass its connector name, as in `--output HDMI-A-1`.
 
 ### v4l2loopback, for the phone as a webcam
 
-Without a loopback device the webcam helper offers a PipeWire camera instead, which only PipeWire-aware apps see. For a camera every app sees:
+Without a loopback device the webcam helper offers a PipeWire camera node (`"Phone Camera (Smart Connect)"`)
+instead. On Wayland compositors such as **niri**, PipeWire + WirePlumber + `xdg-desktop-portal`
+already expose this to PipeWire-aware apps (OBS Studio, Firefox with `media.webrtc.camera.allow-pipewire`,
+Chromium/Brave with `#enable-webrtc-pipewire-camera`).
+
+For a `/dev/video*` camera that every app sees (Zoom, Discord, Slack, default browsers):
 
 ```sh
-sudo pacman -S --needed v4l2loopback-dkms linux-headers    # or your distribution's v4l2loopback package
+# Arch Linux
+sudo pacman -S --needed v4l2loopback-dkms linux-headers
+
+# Fedora (RPM Fusion Free)
+sudo dnf install -y akmod-v4l2loopback v4l2loopback kernel-devel
+
+# Ubuntu / Debian
+sudo apt install -y v4l2loopback-dkms
+```
+
+Then load the module with `exclusive_caps=1`:
+
+```sh
 sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="Phone Camera" exclusive_caps=1
 
 # load it at every boot with the same options
@@ -520,7 +549,13 @@ echo 'options v4l2loopback devices=1 video_nr=10 card_label="Phone Camera" exclu
   | sudo tee /etc/modprobe.d/v4l2loopback.conf
 ```
 
-`smartconnect-webcam --check` shows which output it would use, and prints the same setup hint.
+On Fedora with Secure Boot enabled (`mokutil --sb-state`), `modprobe v4l2loopback` requires
+signing the akmod module with an enrolled MOK key (`sudo kmodgenca -a && sudo mokutil --import /etc/pki/akmods/certs/public_key.der`,
+then enroll on reboot) or disabling Secure Boot.
+
+`smartconnect-webcam --check` (or `--check --json`) shows which output it would use, Secure Boot
+status, and GStreamer element availability. The GTK app's *Webcam* page runs this check and shows
+distro-specific setup commands when `v4l2loopback` isn't loaded.
 
 ## Updating and uninstalling
 

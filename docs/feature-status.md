@@ -82,9 +82,10 @@ This document tracks the implementation and verification status of every Smart C
 | Feature | Status | Technical Details |
 |---|---|---|
 | **V4L2 Loopback Device** | ✅ | Registers as a standard virtual camera device (`/dev/video*`) visible in Zoom, Teams, Meet, OBS, Discord. |
-| **PipeWire Native Camera** | ✅ | Exposes webcam directly through PipeWire camera portal for modern Flatpak apps without loopback kernel module. |
-| **Front / Rear Camera Toggle** | ✅ | Switch cameras seamlessly in phone app without breaking video stream. |
-| **Quality & Bitrate Profiles** | 🟡 | Configurable profiles: Low (2 Mbps), Medium (4 Mbps), High (8 Mbps), Max (15 Mbps). |
+| **PipeWire Native Camera** | ✅ | Exposes webcam directly through PipeWire camera portal (works out of the box on Wayland/niri for OBS, Firefox, and Chromium). |
+| **Front / Rear Camera Toggle** | ✅ | Switch cameras seamlessly in phone app or from the PC without breaking video stream. |
+| **Quality & Bitrate Profiles** | 🟡 | Configurable profiles: Low (1.5 Mbps), Medium (4 Mbps), High (8 Mbps), Max (15 Mbps) in `webcam.json`. |
+| **GTK & Noctalia Webcam Controls** | 🟡 | Dedicated *Webcam* tab (`Ctrl+6`), Continuity row, Noctalia tile & IPC, live camera controls, and `v4l2loopback`/Secure Boot checks. |
 
 ### 7. Files & Storage Sharing
 

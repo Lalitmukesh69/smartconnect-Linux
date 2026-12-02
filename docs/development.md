@@ -110,8 +110,8 @@ What the tests cover:
 | `src/*.rs` unit tests | Discovery frame layout (a known-answer vector), avahi output parsing, clipboard negotiation, echo suppression and truncation, notification bodies, fingerprints and icon names, Hotspot and PC lock message shapes, SMS request shapes and thread grouping, helper binary lookup and lock detection. |
 | `display/` | Unit tests for input packet decoding, the touch gesture state machine and output parsing. Live tests are `#[ignore]`d. `capture_smoke_*` and `input_smoke_extend` run on whatever desktop is running (`cargo test --release -p smartconnect-display capture_smoke -- --ignored --nocapture --test-threads=1`); `gnome_smoke_*`, `hyprland_smoke_*` (works against a nested Hyprland: set `HYPRLAND_INSTANCE_SIGNATURE` and `WAYLAND_DISPLAY`) and `niri_smoke_*` are per desktop, and `smoke_move_pointer` moves the real cursor and needs `CURSOR_LOCATOR` set to a cursor-finding script. |
 | `mirror/` | Unit tests for offer trimming, invite handling (repeated, headless action clicks, phone-view invites), window resize requests and ICE candidate selection. |
-| `webcam/` | Unit tests for the message shapes, offer parsing and trimming, candidate filtering and loopback device selection. |
-| `gui/` | Unit tests for display options ↔ helper flags, `display.json`/`gui.json`, session log parsing, a stand-in display session (start, detect, stop) and the helper lookup order. |
+| `webcam/` | Unit tests for the message shapes, offer parsing and trimming, candidate filtering, `webcam.json` config parsing, and loopback device selection. |
+| `gui/` | Unit tests for display and webcam options ↔ helper flags, `display.json`/`webcam.json`/`gui.json`, session log and check JSON parsing, a stand-in display session (start, detect, stop) and the helper lookup order. |
 | `crosscontrol/` | No automated tests yet. |
 
 None of these replace a test against a real phone: say in the PR what you tried on a device.
