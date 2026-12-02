@@ -27,6 +27,7 @@ use crate::theme::{
     format_display_path, overline, set_dot_online, status_dot, IconKind, ModernIcon,
 };
 use crate::tray;
+use crate::webcam::WebcamPage;
 
 /// Single source of truth for spacing, sizing, and radius tokens (4px base scale)
 #[allow(dead_code)]
@@ -61,7 +62,7 @@ pub mod space {
     pub const ICON_TILE_SIZE: i32 = 40;
 }
 
-const TABS: [&str; 5] = ["phone", "apps", "display", "files", "notifications"];
+const TABS: [&str; 6] = ["phone", "apps", "display", "webcam", "files", "notifications"];
 
 const SIGNAL_WORDS: [&str; 6] = ["None", "Very weak", "Weak", "Fair", "Good", "Excellent"];
 
@@ -124,6 +125,7 @@ fn view_title(name: &str) -> &'static str {
     match name {
         "apps" => "Apps",
         "display" => "Display",
+        "webcam" => "Webcam",
         "files" => "Files",
         "notifications" => "Notifications",
         _ => "Phone",
@@ -160,6 +162,7 @@ pub struct Ui {
     pair: PairDialog,
     apps: Rc<AppsPage>,
     display: Rc<DisplayPage>,
+    webcam: Rc<WebcamPage>,
     cross: Rc<CrossControlPage>,
     files: Rc<FilesPage>,
     /// The system-tray item, when the desktop has a StatusNotifierHost.
@@ -331,6 +334,8 @@ struct PhonePage {
     share_path: gtk::Label,
     share_status: gtk::Label,
     share_btn: gtk::Button,
+    webcam_status: gtk::Label,
+    webcam_btn: gtk::Button,
 }
 
 /// The root "Smart Connect service isn't running" page.
@@ -772,6 +777,13 @@ impl SidebarNav {
             "Display · Ctrl+3",
             None,
         );
+        let (btn_webcam, ic_webcam) = Self::nav_button(
+            IconKind::Camera,
+            "Webcam",
+            "^6",
+            "Webcam · Ctrl+6",
+            None,
+        );
         let (btn_files, ic_files) = Self::nav_button(
             IconKind::Folder,
             "Files",
@@ -793,6 +805,7 @@ impl SidebarNav {
         let divider = gtk::Box::builder().css_classes(["sc-nav-divider"]).build();
         nav_box.append(&divider);
         nav_box.append(&btn_display);
+        nav_box.append(&btn_webcam);
         nav_box.append(&btn_files);
         nav_box.append(&btn_notifs);
 
@@ -871,10 +884,11 @@ impl SidebarNav {
                 ("phone", btn_phone),
                 ("apps", btn_apps),
                 ("display", btn_display),
+                ("webcam", btn_webcam),
                 ("files", btn_files),
                 ("notifications", btn_notifs),
             ],
-            nav_icons: vec![ic_phone, ic_apps, ic_display, ic_files, ic_notifs],
+            nav_icons: vec![ic_phone, ic_apps, ic_display, ic_webcam, ic_files, ic_notifs],
             apps_badge,
             notif_badge,
             foot_bat_icon: ModernIcon::new(IconKind::Battery { pct: None, charging: false }, 14),
@@ -1349,10 +1363,21 @@ impl PhonePage {
             &share_btn,
         );
 
+        // Row 4: Phone webcam
+        let webcam_icon = leading_badge(IconKind::Camera);
+        let webcam_btn = row_action_button("Open", false);
+        let (webcam_row, webcam_status) = surface_row_with_helper(
+            Some(webcam_icon.upcast_ref()),
+            "Phone webcam",
+            "1280×720 · 30 fps",
+            &webcam_btn,
+        );
+
         let cont_surf = surface();
         cont_surf.append(&recent_row);
         cont_surf.append(&mount_row);
         cont_surf.append(&share_row);
+        cont_surf.append(&webcam_row);
 
         let continuity_section = section("Continuity", Some("Continuity services ready for connection"), &cont_surf);
 
@@ -1426,6 +1451,8 @@ impl PhonePage {
             share_path,
             share_status,
             share_btn,
+            webcam_status,
+            webcam_btn,
         };
         (page, page_scroller(&column, crate::tokens::CONTENT_MAX_WIDTH).upcast())
     }
@@ -1542,6 +1569,7 @@ impl Ui {
         let toasts = adw::ToastOverlay::new();
         let (apps, apps_w) = AppsPage::build(&toasts);
         let (display, display_w) = DisplayPage::build(&toasts);
+        let (webcam, webcam_w) = WebcamPage::build(&toasts);
         let (cross, cross_modes, cross_position) = CrossControlPage::build(&toasts, display.clone());
         let display_column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -1561,6 +1589,7 @@ impl Ui {
         views.add_named(&phone_w, Some("phone"));
         views.add_named(&apps_w, Some("apps"));
         views.add_named(&display_w, Some("display"));
+        views.add_named(&webcam_w, Some("webcam"));
         views.add_named(&files_w, Some("files"));
         views.add_named(&notifs_w, Some("notifications"));
         views.set_visible_child_name(&win_prefs.last_tab);
@@ -1667,6 +1696,7 @@ impl Ui {
             pair,
             apps,
             display,
+            webcam,
             cross,
             files,
             tray: RefCell::default(),
@@ -1723,6 +1753,12 @@ impl Ui {
                 ui.refresh_phone();
             }
         });
+        let weak = Rc::downgrade(&ui);
+        ui.webcam.connect_changed(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.refresh_phone();
+            }
+        });
 
         ui
     }
@@ -1767,6 +1803,7 @@ impl Ui {
 
     fn on_tab_visible(self: &Rc<Self>, name: Option<&str>) {
         self.display.set_visible(name == Some("display"));
+        self.webcam.set_visible(name == Some("webcam"));
         match name {
             Some("apps") => self.apps.shown(),
             Some("display") => self.cross.refresh(),
@@ -1931,6 +1968,7 @@ impl Ui {
         app.set_accels_for_action("win.tab::phone", &["<Alt>1", "<Primary>1"]);
         app.set_accels_for_action("win.tab::apps", &["<Alt>2", "<Primary>2"]);
         app.set_accels_for_action("win.tab::display", &["<Alt>3", "<Primary>3"]);
+        app.set_accels_for_action("win.tab::webcam", &["<Alt>6", "<Primary>6"]);
         app.set_accels_for_action("win.tab::files", &["<Alt>4", "<Primary>4"]);
         app.set_accels_for_action("win.tab::notifications", &["<Alt>5", "<Primary>5"]);
 
@@ -2070,6 +2108,12 @@ impl Ui {
                 }
             });
         }
+        let weak = Rc::downgrade(self);
+        self.phone.webcam_btn.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.switch_tab("webcam");
+            }
+        });
 
         // Inline device rename
         let weak = Rc::downgrade(self);
@@ -2285,8 +2329,24 @@ impl Ui {
             entries.push(CommandEntry::new("tab:phone", "Go to Phone — Overview & Telemetry", "Navigation", "Ctrl+1", ""));
             entries.push(CommandEntry::new("tab:apps", format!("Go to Apps — Browse {} apps", self.apps.app_count()), "Navigation", "Ctrl+2", ""));
             entries.push(CommandEntry::new("tab:display", "Go to Display — Cross Control Studio", "Navigation", "Ctrl+3", ""));
+            entries.push(CommandEntry::new("tab:webcam", "Go to Webcam — Phone Camera & Setup", "Navigation", "Ctrl+6", "camera v4l2 pipewire"));
             entries.push(CommandEntry::new("tab:files", "Go to Files — Storage & SFTP Share", "Navigation", "Ctrl+4", ""));
             entries.push(CommandEntry::new("tab:notifications", "Go to Notifications — Alert Relay", "Navigation", "Ctrl+5", ""));
+
+            let webcam_running = self.webcam.is_running();
+            if connected || webcam_running {
+                entries.push(CommandEntry::new(
+                    "action:webcam",
+                    if webcam_running { "Stop phone webcam" } else { "Start phone webcam" },
+                    "Webcam",
+                    "Camera",
+                    "camera stream v4l2 pipewire",
+                ));
+            }
+            if webcam_running && connected {
+                entries.push(CommandEntry::new("webcam:switch", "Webcam: Flip front/back camera", "Webcam", "", "camera lens"));
+                entries.push(CommandEntry::new("webcam:torch", "Webcam: Toggle phone torch", "Webcam", "", "light flash"));
+            }
 
             let mounted = self.files.is_mounted();
             let mount_path = format_display_path(&prefs::load().files.mount_path());
@@ -2331,6 +2391,12 @@ impl Ui {
                 match cmd {
                     "cta:start" | "cta:toggle" => ui.primary_cta_clicked(),
                     "action:mirror" => ui.toggle_mirror(),
+                    "action:webcam" => {
+                        ui.switch_tab("webcam");
+                        ui.webcam.start_or_stop();
+                    }
+                    "webcam:switch" => ui.webcam.switch_camera(),
+                    "webcam:torch" => ui.webcam.toggle_torch(),
                     "action:mount" => {
                         ui.switch_tab("files");
                         ui.files.toggle_mount();
@@ -2418,6 +2484,7 @@ impl Ui {
             ("Battery", battery_txt),
             ("Radios", radio_txt),
             ("Apps & Icons", format!("{app_cnt} apps · {icon_cnt} cached icons")),
+            ("Webcam", self.webcam.summary_line()),
             ("Mount Path", format!("{} ({})", format_display_path(&p.files.mount_path()), self.files.mount_status_label())),
             ("Shared Path", format!("{} ({})", format_display_path(&p.files.share_path()), self.files.share_status_label())),
         ];
@@ -2863,6 +2930,7 @@ impl Ui {
         nav.add(&row("Phone", &["Alt + 1", "Ctrl + 1"]));
         nav.add(&row("Apps", &["Alt + 2", "Ctrl + 2"]));
         nav.add(&row("Display", &["Alt + 3", "Ctrl + 3"]));
+        nav.add(&row("Webcam", &["Alt + 6", "Ctrl + 6"]));
         nav.add(&row("Files", &["Alt + 4", "Ctrl + 4"]));
         nav.add(&row("Notifications", &["Alt + 5", "Ctrl + 5"]));
         nav.add(&row("Search phone apps", &["Ctrl + F"]));
@@ -3040,8 +3108,10 @@ impl Ui {
             return;
         }
         self.display.set_visible(false);
+        self.webcam.set_visible(false);
         self.apps.set_connected(false);
         self.display.set_connected(false);
+        self.webcam.set_connected(false);
         self.cross.set_connected(false);
         self.files.set_connected(false);
         {
@@ -3093,6 +3163,7 @@ impl Ui {
         };
         self.apps.set_connected(connected);
         self.display.set_connected(connected);
+        self.webcam.set_connected(connected);
         self.cross.set_connected(connected);
         self.files.set_connected(connected);
         self.root.set_visible_child_name("main");
@@ -3306,6 +3377,8 @@ impl Ui {
         p.mount_status.set_label(&self.files.mount_status_label());
         p.share_path.set_label(&format_display_path(&fp.share_path()));
         p.share_status.set_label(&self.files.share_status_label());
+        p.webcam_status.set_label(&self.webcam.summary_line());
+        p.webcam_btn.set_label(if self.webcam.is_running() { "Manage" } else { "Open" });
 
         // Sidebar Endpoint Switcher, Footer Telemetry, and Header Breadcrumb/CTA
         self.sync_chrome_online(&display_name, &s, &last, values.as_ref(), state, busy, seen.as_deref());

@@ -18,6 +18,7 @@ mod theme;
 pub mod tokens;
 mod tray;
 pub mod updater;
+mod webcam;
 mod window;
 
 pub use components::*;
