@@ -515,6 +515,7 @@ pub struct WebcamPage {
     st: RefCell<State>,
     visible: Cell<bool>,
     polling: Cell<bool>,
+    poll_timer: RefCell<Option<glib::SourceId>>,
     checking: Cell<bool>,
     syncing: Cell<bool>,
     on_changed: RefCell<Option<Box<dyn Fn()>>>,
@@ -607,7 +608,7 @@ impl WebcamPage {
 
         // Setup & compatibility hints.
         let distro = detect_distro();
-        let hints = adw::PreferencesGroup::builder().title("Setup & compatibility").css_classes(["sc-pref-group"]).build();
+        let hints = adw::PreferencesGroup::builder().title("Setup &amp; compatibility").css_classes(["sc-pref-group"]).build();
         let gst_hint = hint_row("dialog-error-symbolic", "Missing GStreamer webcam elements");
         gst_hint.set_visible(false);
 
@@ -717,6 +718,7 @@ impl WebcamPage {
             st: RefCell::new(State { prefs: prefs::load_webcam(), ..State::default() }),
             visible: Cell::new(false),
             polling: Cell::new(false),
+            poll_timer: RefCell::default(),
             checking: Cell::new(false),
             syncing: Cell::new(false),
             on_changed: RefCell::default(),
@@ -732,15 +734,6 @@ impl WebcamPage {
                 p.on_exit(pid);
             }
         });
-        let weak = Rc::downgrade(&page);
-        glib::timeout_add_local(POLL, move || {
-            let Some(p) = weak.upgrade() else { return glib::ControlFlow::Break };
-            p.tick();
-            glib::ControlFlow::Continue
-        });
-        page.run_checks();
-        page.poll_now();
-
         (page, page_scroller(&column, crate::tokens::CONTENT_MAX_WIDTH).upcast())
     }
 
@@ -844,6 +837,32 @@ impl WebcamPage {
         }
     }
 
+    fn is_active(&self) -> bool {
+        let st = self.st.borrow();
+        st.pending.is_some() || st.running_pid().is_some()
+    }
+
+    fn sync_poll(self: &Rc<Self>) {
+        if self.visible.get() || self.is_active() {
+            if self.poll_timer.borrow().is_some() {
+                return;
+            }
+            let weak = Rc::downgrade(self);
+            let id = glib::timeout_add_local(POLL, move || {
+                let Some(p) = weak.upgrade() else { return glib::ControlFlow::Break };
+                if !p.visible.get() && !p.is_active() {
+                    p.poll_timer.borrow_mut().take();
+                    return glib::ControlFlow::Break;
+                }
+                p.tick();
+                glib::ControlFlow::Continue
+            });
+            *self.poll_timer.borrow_mut() = Some(id);
+        } else if let Some(id) = self.poll_timer.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
     pub fn set_visible(self: &Rc<Self>, visible: bool) {
         self.visible.set(visible);
         if visible {
@@ -860,6 +879,7 @@ impl WebcamPage {
             self.run_checks();
             self.poll_now();
         }
+        self.sync_poll();
     }
 
     pub fn is_running(&self) -> bool {
@@ -968,7 +988,7 @@ impl WebcamPage {
         }
     }
 
-    fn poll_now(self: &Rc<Self>) {
+    pub(crate) fn poll_now(self: &Rc<Self>) {
         if self.polling.replace(true) {
             return;
         }
@@ -1046,6 +1066,7 @@ impl WebcamPage {
         for t in toasts {
             self.toast(&t);
         }
+        self.sync_poll();
         if start_again {
             self.start();
         }
@@ -1144,6 +1165,7 @@ impl WebcamPage {
             Err(e) => self.toast(&e),
         }
         self.refresh();
+        self.sync_poll();
         self.poll_now();
     }
 
@@ -1177,6 +1199,7 @@ impl WebcamPage {
             Err(e) => self.toast(&e),
         }
         self.refresh();
+        self.sync_poll();
         self.poll_now();
     }
 
@@ -1199,6 +1222,7 @@ impl WebcamPage {
             st.pending = Some(if restart { Pending::Restarting { since, gone_at: None } } else { Pending::Stopping { since } });
         }
         self.refresh();
+        self.sync_poll();
         self.poll_now();
     }
 
