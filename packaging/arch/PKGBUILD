@@ -6,7 +6,7 @@
 # Set CARGO_TARGET_DIR to reuse an existing build directory.
 
 pkgname=smartconnect-linux
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Unofficial Linux peer for the Motorola Smart Connect phone app'
 url='https://github.com/Lalitmukesh69/smartconnect-Linux'
@@ -31,7 +31,8 @@ optdepends=('gst-plugin-va: hardware H.264 decoding and encoding (video needs th
 install=smartconnect-linux.install
 # makepkg's default lto option compiles ring's C code as GCC LTO bitcode, which the Rust link
 # cannot resolve (undefined ring_core_* symbols in smartconnect-fex and smartconnect-files).
-options=('!lto')
+# Root Cargo.toml already sets strip = "symbols" for release builds, so skip -debug packages too.
+options=('!lto' '!debug')
 
 _root="$(cd "$startdir/../.." && pwd)"
 _bins=(smartconnectd smartconnect-mirror smartconnect-crosscontrol smartconnect-display
@@ -70,8 +71,15 @@ package() {
     "$_root/packaging/systemd/smartconnectd.service" >"$pkgdir/usr/lib/systemd/user/smartconnectd.service"
   chmod 644 "$pkgdir/usr/lib/systemd/user/smartconnectd.service"
 
-  install -Dm644 "$_root/packaging/dev.smartconnect.Linux.desktop" \
-    "$pkgdir/usr/share/applications/dev.smartconnect.Linux.desktop"
+  install -d "$pkgdir/usr/share/applications"
+  sed 's|^Exec=smartconnect-gui|Exec=/usr/bin/smartconnect-gui|' \
+    "$_root/packaging/dev.smartconnect.Linux.desktop" >"$pkgdir/usr/share/applications/dev.smartconnect.Linux.desktop"
+  chmod 644 "$pkgdir/usr/share/applications/dev.smartconnect.Linux.desktop"
+  sed 's|^Exec=smartconnect-display|Exec=/usr/bin/smartconnect-display|' \
+    "$_root/packaging/dev.smartconnect.Display.desktop" >"$pkgdir/usr/share/applications/dev.smartconnect.Display.desktop"
+  chmod 644 "$pkgdir/usr/share/applications/dev.smartconnect.Display.desktop"
+  install -Dm644 "$_root/packaging/flatpak/dev.smartconnect.Linux.metainfo.xml" \
+    "$pkgdir/usr/share/metainfo/dev.smartconnect.Linux.metainfo.xml"
   install -Dm644 "$_root/packaging/dev.smartconnect.Linux.svg" \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/dev.smartconnect.Linux.svg"
   for s in 16 24 32 48 64 128 256 512; do
