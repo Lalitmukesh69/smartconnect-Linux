@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -42,7 +43,8 @@ impl Identity {
         create_private_dir(dir).with_context(|| format!("creating {}", dir.display()))?;
 
         let id_path = dir.join(IDENTITY_FILE);
-        let mut stored: StoredIdentity = if id_path.exists() {
+        let existed = id_path.exists();
+        let mut stored: StoredIdentity = if existed {
             serde_json::from_slice(&fs::read(&id_path)?).context("parsing identity.json")?
         } else {
             StoredIdentity {
@@ -51,10 +53,16 @@ impl Identity {
                 device_name: default_device_name(),
             }
         };
+        let mut changed = !existed;
         if let Some(name) = name_override {
-            stored.device_name = name;
+            if stored.device_name != name {
+                stored.device_name = name;
+                changed = true;
+            }
         }
-        write_private(&id_path, &serde_json::to_vec_pretty(&stored)?)?;
+        if changed {
+            write_private(&id_path, &serde_json::to_vec_pretty(&stored)?)?;
+        }
 
         let (cert_pem, key_pem) = {
             let cert_path = dir.join(CERT_FILE);
@@ -106,7 +114,11 @@ impl Identity {
 
 /// Hardware model for `device.Sku` (Windows sends the DMI product name, e.g. "HP Laptop 15s-eq2xxx").
 pub fn product_name() -> String {
-    fs::read_to_string("/sys/class/dmi/id/product_name").map(|s| s.trim().to_owned()).unwrap_or_default()
+    static SKU: OnceLock<String> = OnceLock::new();
+    SKU.get_or_init(|| {
+        fs::read_to_string("/sys/class/dmi/id/product_name").map(|s| s.trim().to_owned()).unwrap_or_default()
+    })
+    .clone()
 }
 
 /// `salt8 || SHA256(realId || salt8)[..8]`, base64 — the phone's `gy3.s` per-session id.
