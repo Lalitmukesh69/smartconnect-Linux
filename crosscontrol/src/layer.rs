@@ -497,6 +497,7 @@ pub fn run(core: Core) -> Result<()> {
 
     let wl_fd = conn.backend().poll_fd().as_raw_fd();
     let d_fd = app.core.daemon.watch.as_raw_fd();
+    let s_fd = crate::stop_fd();
     while !app.exit && !crate::STOP.load(Ordering::SeqCst) {
         queue.dispatch_pending(&mut app)?;
         queue.flush()?;
@@ -504,9 +505,11 @@ pub fn run(core: Core) -> Result<()> {
             let mut fds = [
                 libc::pollfd { fd: wl_fd, events: libc::POLLIN, revents: 0 },
                 libc::pollfd { fd: d_fd, events: libc::POLLIN, revents: 0 },
+                libc::pollfd { fd: s_fd, events: libc::POLLIN, revents: 0 },
             ];
-            let timeout = if app.core.busy() { 8 } else { 200 };
-            unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
+            let nfds = if s_fd >= 0 { 3 } else { 2 };
+            let timeout = if app.core.busy() || app.knock_pending { 8 } else { -1 };
+            unsafe { libc::poll(fds.as_mut_ptr(), nfds, timeout) };
             if fds[0].revents & libc::POLLIN != 0 {
                 let _ = guard.read();
             } else {

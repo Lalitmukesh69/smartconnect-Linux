@@ -16,10 +16,10 @@ mod layer;
 mod portal;
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -28,9 +28,20 @@ use serde_json::{Value, json};
 use crate::core::{Backend, Core, Edge, Opts};
 
 static STOP: AtomicBool = AtomicBool::new(false);
+static STOP_FD: AtomicI32 = AtomicI32::new(-1);
+
+pub(crate) fn stop_fd() -> RawFd {
+    STOP_FD.load(Ordering::Relaxed)
+}
 
 extern "C" fn on_signal(_: libc::c_int) {
     STOP.store(true, Ordering::SeqCst);
+    let fd = STOP_FD.load(Ordering::Relaxed);
+    if fd >= 0 {
+        let one: u64 = 1;
+        // SAFETY: `write` on a non-blocking eventfd is async-signal-safe.
+        unsafe { libc::write(fd, (&one as *const u64).cast(), std::mem::size_of::<u64>()) };
+    }
 }
 
 fn socket_path() -> PathBuf {
@@ -225,6 +236,10 @@ fn single_instance() -> Result<std::fs::File> {
 fn main() -> Result<()> {
     let opts = parse_args()?;
     let _lock = single_instance()?;
+    let efd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+    if efd >= 0 {
+        STOP_FD.store(efd, Ordering::Relaxed);
+    }
     unsafe {
         libc::signal(libc::SIGINT, on_signal as *const () as usize);
         libc::signal(libc::SIGTERM, on_signal as *const () as usize);
