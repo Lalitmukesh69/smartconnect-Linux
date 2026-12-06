@@ -96,7 +96,7 @@ enum Ev {
     DaemonGone,
 }
 
-fn watch(tx: mpsc::Sender<Ev>) -> Result<()> {
+fn watch(tx: EvTx) -> Result<()> {
     let watch = UnixStream::connect(socket_path()).context("is smartconnectd running?")?;
     (&watch).write_all(format!("{}\n", json!({ "cmd": "watch", "services": [SERVICE] })).as_bytes())?;
     std::thread::spawn(move || {
@@ -111,6 +111,36 @@ fn watch(tx: mpsc::Sender<Ev>) -> Result<()> {
         let _ = tx.send(Ev::DaemonGone);
     });
     Ok(())
+}
+
+thread_local! {
+    static DISPLAY_DRAIN: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> = std::cell::RefCell::new(None);
+}
+
+#[derive(Clone)]
+struct EvTx {
+    tx: mpsc::Sender<Ev>,
+    queued: Arc<AtomicBool>,
+    ctx: glib::MainContext,
+}
+
+impl EvTx {
+    fn new(tx: mpsc::Sender<Ev>, ctx: glib::MainContext) -> Self {
+        Self { tx, queued: Arc::new(AtomicBool::new(false)), ctx }
+    }
+
+    fn send(&self, ev: Ev) -> std::result::Result<(), mpsc::SendError<Ev>> {
+        self.tx.send(ev)?;
+        if !self.queued.swap(true, Ordering::SeqCst) {
+            self.ctx.invoke(|| {
+                let handler = DISPLAY_DRAIN.with(|d| d.borrow().as_ref().cloned());
+                if let Some(f) = handler {
+                    f();
+                }
+            });
+        }
+        Ok(())
+    }
 }
 
 /// The phone sends the inner `data` as a JSON string (sometimes a bare string like "iceFailure").
@@ -1295,8 +1325,9 @@ pub fn run() -> Result<()> {
     gst::init()?;
     let audio_src = if o.audio { prepare_audio() } else { None };
     let main_loop = glib::MainLoop::new(None, false);
-    let (tx, rx) = mpsc::channel::<Ev>();
-    watch(tx)?;
+    let (raw_tx, rx) = mpsc::channel::<Ev>();
+    let tx = EvTx::new(raw_tx, main_loop.context());
+    watch(tx.clone())?;
     let d = Daemon::connect()?;
     let sid = (std::process::id() % 1000 + 1) as i32;
     let app = std::rc::Rc::new(std::cell::RefCell::new(App {
@@ -1324,26 +1355,89 @@ pub fn run() -> Result<()> {
     if o.mode == Share::Mirror && o.test_pattern.is_none() {
         app.borrow_mut().ensure_source((1920, 1080))?;
     }
+    fn wanted_tick(a: &App) -> Option<Duration> {
+        if let Some(t) = a.rotate_at {
+            Some(t.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(15), Duration::from_secs(1)))
+        } else if a.share == Share::Extend {
+            Some(Duration::from_secs(1))
+        } else {
+            None
+        }
+    }
+    fn sync_display_tick(
+        app: &std::rc::Rc<std::cell::RefCell<App>>,
+        tick_slot: &std::rc::Rc<std::cell::RefCell<Option<(Duration, glib::SourceId)>>>,
+        wanted: Option<Duration>,
+    ) {
+        let current = tick_slot.borrow().as_ref().map(|(d, _)| *d);
+        if wanted == current {
+            return;
+        }
+        if let Some((_, old)) = tick_slot.borrow_mut().take() {
+            old.remove();
+        }
+        if let Some(dur) = wanted {
+            let app_tick = app.clone();
+            let slot_tick = tick_slot.clone();
+            let id = glib::timeout_add_local(dur, move || {
+                let next = {
+                    let mut a = app_tick.borrow_mut();
+                    a.tick();
+                    wanted_tick(&a)
+                };
+                if next != Some(dur) {
+                    slot_tick.borrow_mut().take();
+                    if next.is_some() {
+                        sync_display_tick(&app_tick, &slot_tick, next);
+                    }
+                    return glib::ControlFlow::Break;
+                }
+                glib::ControlFlow::Continue
+            });
+            *tick_slot.borrow_mut() = Some((dur, id));
+        }
+    }
+    let tick_slot: std::rc::Rc<std::cell::RefCell<Option<(Duration, glib::SourceId)>>> = std::rc::Rc::default();
+    let sync_tick: std::rc::Rc<dyn Fn(bool)> = {
+        let app = app.clone();
+        let tick_slot = tick_slot.clone();
+        std::rc::Rc::new(move |alive: bool| {
+            let wanted = alive.then(|| wanted_tick(&app.borrow())).flatten();
+            sync_display_tick(&app, &tick_slot, wanted);
+        })
+    };
     {
         let app = app.clone();
-        glib::timeout_add_local(Duration::from_millis(15), move || {
-            let mut a = app.borrow_mut();
-            while let Ok(ev) = rx.try_recv() {
-                match ev {
-                    Ev::DaemonGone => {
-                        a.quit("daemon went away");
-                        return glib::ControlFlow::Break;
-                    }
-                    Ev::Phone(msg) => {
-                        if let Err(e) = a.on_phone(&msg) {
-                            eprintln!("svc 202: {e:#}");
+        let queued = tx.queued.clone();
+        let sync_for_drain = sync_tick.clone();
+        let drain: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
+            queued.store(false, Ordering::SeqCst);
+            {
+                let mut a = app.borrow_mut();
+                while let Ok(ev) = rx.try_recv() {
+                    match ev {
+                        Ev::DaemonGone => {
+                            a.quit("daemon went away");
+                            drop(a);
+                            sync_for_drain(false);
+                            return;
+                        }
+                        Ev::Phone(msg) => {
+                            if let Err(e) = a.on_phone(&msg) {
+                                eprintln!("svc 202: {e:#}");
+                            }
                         }
                     }
                 }
+                a.tick();
             }
-            a.tick();
-            glib::ControlFlow::Continue
+            sync_for_drain(true);
         });
+        DISPLAY_DRAIN.with(|d| *d.borrow_mut() = Some(drain.clone()));
+        if tx.queued.load(Ordering::SeqCst) {
+            drain();
+        }
+        sync_tick(true);
     }
     for signal in [2, 15] {
         let app = app.clone();
@@ -1386,6 +1480,10 @@ pub fn run() -> Result<()> {
     );
     app.borrow_mut().connection_ready();
     main_loop.run();
+    DISPLAY_DRAIN.with(|d| *d.borrow_mut() = None);
+    if let Some((_, id)) = tick_slot.borrow_mut().take() {
+        id.remove();
+    }
     // Let the stop message reach the daemon before the socket closes.
     std::thread::sleep(Duration::from_millis(200));
     Ok(())
