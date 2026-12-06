@@ -27,6 +27,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -533,23 +534,48 @@ fn video_thumbnail(video: &Path) -> Option<Vec<u8>> {
             .spawn()
             .ok()?;
         let mut stdout = child.stdout.take()?;
-        let reader = std::thread::spawn(move || {
-            let mut out = Vec::new();
-            stdout.read_to_end(&mut out).map(|_| out)
-        });
+        let raw = stdout.as_raw_fd();
+        // SAFETY: setting O_NONBLOCK on our own pipe descriptor for deadline-bounded poll().
+        let fl = unsafe { libc::fcntl(raw, libc::F_GETFL) };
+        if fl >= 0 {
+            unsafe { libc::fcntl(raw, libc::F_SETFL, fl | libc::O_NONBLOCK) };
+        }
         let deadline = Instant::now() + VIDEO_THUMB_TIMEOUT;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
+        let mut out = Vec::new();
+        let mut chunk = [0u8; 32 * 1024];
+        let mut timed_out = false;
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => out.extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    let rem = deadline.saturating_duration_since(Instant::now());
+                    if rem.is_zero() {
+                        timed_out = true;
+                        break;
+                    }
+                    let mut pfd = libc::pollfd { fd: raw, events: libc::POLLIN, revents: 0 };
+                    let ms = rem.as_millis().min(i32::MAX as u128) as libc::c_int;
+                    let r = unsafe { libc::poll(&mut pfd, 1, ms) };
+                    if r <= 0 && (r == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted) {
+                        timed_out = true;
+                        break;
+                    }
+                }
+                Err(_) => {
+                    timed_out = true;
+                    break;
                 }
             }
+        }
+        drop(stdout);
+        let status = if timed_out {
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        } else {
+            child.wait().ok()
         };
-        let out = reader.join().ok()?.ok()?;
         (status?.success() && !out.is_empty()).then_some(out)
     })
 }
