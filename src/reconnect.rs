@@ -37,6 +37,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Any closed port will do: a present phone answers a SYN with a reset.
 const PROBE_PORT: u16 = 11000;
 const WATCH_EVERY: Duration = Duration::from_secs(5);
+const SUSPEND_CHECK_EVERY: Duration = Duration::from_secs(30);
 /// Suspend shows up as boot-time clock running ahead of the monotonic clock.
 const SUSPEND_THRESHOLD: Duration = Duration::from_secs(10);
 
@@ -109,11 +110,7 @@ pub async fn run(daemon: Arc<Daemon>, reason: &'static str) {
         info!(attempt, ok, took_ms = started.elapsed().as_millis() as u64, "auto-reconnect: {msg}");
         if ok {
             // The phone dials back on its own; give it a moment before deciding.
-            let until = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < until && !daemon.is_connected() {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
-            if daemon.is_connected() {
+            if daemon.wait_connected(Duration::from_secs(5)).await {
                 break;
             }
         }
@@ -186,20 +183,89 @@ fn clocks() -> (Duration, Duration) {
     (read(libc::CLOCK_BOOTTIME), read(libc::CLOCK_MONOTONIC))
 }
 
+fn open_addr_netlink() -> std::io::Result<tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // SAFETY: opening and binding a non-blocking NETLINK_ROUTE socket to RTMGRP_IPV4_IFADDR.
+    let raw = unsafe {
+        libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, libc::NETLINK_ROUTE)
+    };
+    if raw < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+    addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+    addr.nl_groups = libc::RTMGRP_IPV4_IFADDR as u32;
+    let rc = unsafe {
+        libc::bind(
+            fd.as_raw_fd(),
+            (&addr as *const libc::sockaddr_nl).cast(),
+            std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
+        )
+    };
+    if rc < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `OwnedFd` exclusively owns the valid netlink socket fd for the lifetime of `AsyncFd`.
+    unsafe { tokio::io::unix::AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE) }.map_err(Into::into)
+}
+
+fn drain_netlink(fd: std::os::fd::RawFd) -> std::io::Result<()> {
+    let mut buf = [0u8; 4096];
+    loop {
+        // SAFETY: draining all queued netlink notifications with MSG_DONTWAIT.
+        let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT) };
+        if n > 0 {
+            continue;
+        }
+        if n == 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        return if err.kind() == std::io::ErrorKind::WouldBlock { Err(err) } else { Ok(()) };
+    }
+}
+
 /// Watches for resume from suspend and LAN address changes. With `refresh_ips` (no `--ip`), the
 /// invite addresses follow the PC's current LAN addresses.
 pub async fn watch_system(daemon: Arc<Daemon>, refresh_ips: bool) {
+    use std::os::fd::AsRawFd;
     let mut last_clocks = clocks();
     let mut last_ips = detect_lan_ips().unwrap_or_default();
-    let mut tick = tokio::time::interval(WATCH_EVERY);
+    let mut netlink = open_addr_netlink().ok();
+    let mut tick = tokio::time::interval(if netlink.is_some() { SUSPEND_CHECK_EVERY } else { WATCH_EVERY });
+    tick.tick().await;
     loop {
-        tick.tick().await;
+        let check_ips = match netlink.as_ref() {
+            Some(nl) => tokio::select! {
+                _ = tick.tick() => false,
+                res = nl.readable() => match res {
+                    Ok(mut guard) => {
+                        let _ = guard.try_io(|inner| drain_netlink(inner.get_ref().as_raw_fd()));
+                        true
+                    }
+                    Err(_) => {
+                        netlink = None;
+                        tick = tokio::time::interval(WATCH_EVERY);
+                        tick.tick().await;
+                        true
+                    }
+                }
+            },
+            None => {
+                tick.tick().await;
+                true
+            }
+        };
         let now_clocks = clocks();
         let slept = slept_for(last_clocks, now_clocks);
         last_clocks = now_clocks;
         if slept > SUSPEND_THRESHOLD {
             info!(slept_s = slept.as_secs(), "this PC resumed from suspend");
             daemon.nudge_reconnect("resumed from suspend");
+        }
+        if !check_ips {
+            continue;
         }
         let Ok(ips) = detect_lan_ips() else { continue };
         if ips == last_ips {

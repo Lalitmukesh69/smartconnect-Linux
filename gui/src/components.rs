@@ -31,7 +31,7 @@ impl ConnectionState {
 
 // ── 1. PageHeader ───────────────────────────────────────────────────────────
 
-/// Standard PageHeader: title 28/36 600, description 14/20 muted (max 68ch), 32px below.
+/// Standard PageHeader: title <= 28px (500), description 14/20 muted (max 68ch), 32px below.
 /// At most ONE optional secondary action on the right.
 pub fn page_header(
     title: &str,
@@ -92,7 +92,7 @@ pub fn page_scroller(child: &impl IsA<gtk::Widget>, max_width: i32) -> gtk::Scro
 
 // ── 2. Section & Surface ────────────────────────────────────────────────────
 
-/// Standard Section: title 16/600, optional 13/20 muted description, 12px gap, then ONE Surface.
+/// Standard Section: title 16/500, optional 12/18 muted description, 12px gap, then ONE Surface.
 /// Sections are spaced 40px apart.
 pub fn section(
     title: &str,
@@ -128,7 +128,7 @@ pub fn section(
     sec
 }
 
-/// Standalone section title label (16/600 sentence case)
+/// Standalone section title label (16/500 sentence case)
 pub fn section_title(title: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(title)
@@ -137,7 +137,7 @@ pub fn section_title(title: &str) -> gtk::Label {
         .build()
 }
 
-/// Standard Surface: surface-1 background, 1px border, radius 12, rows separated by 1px hairlines.
+/// Standard Surface: `--surface` background, 1px `--border`, radius 16, rows separated by 1px hairlines.
 pub fn surface() -> gtk::Box {
     gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -145,7 +145,7 @@ pub fn surface() -> gtk::Box {
         .build()
 }
 
-/// 1px hairline divider (border color: rgba(255, 255, 255, 0.08))
+/// 1px hairline divider (`--border-subtle`)
 pub fn hairline() -> gtk::Box {
     gtk::Box::builder()
         .css_classes(["sc-hairline"])
@@ -221,6 +221,8 @@ fn build_surface_row(
         .build();
 
     if let Some(lead) = leading {
+        lead.set_hexpand(false);
+        lead.set_halign(gtk::Align::Start);
         lead.set_valign(gtk::Align::Center);
         row.append(lead);
     }
@@ -294,6 +296,8 @@ pub fn navigating_row(
         .build();
 
     if let Some(lead) = leading {
+        lead.set_hexpand(false);
+        lead.set_halign(gtk::Align::Start);
         lead.set_valign(gtk::Align::Center);
         row.append(lead);
     }
@@ -468,14 +472,14 @@ pub fn notice_banner(kind: IconKind, message: &str) -> gtk::Box {
     banner
 }
 
-/// OptionCard: single select card, equal height, padding 20, 24px icon, label 14/600, description 13 muted.
+/// OptionCard: single select card, equal height, padding 16, 20px icon, label 14/500, description 12 muted.
 pub fn option_card(
     group: Option<&gtk::CheckButton>,
     kind: IconKind,
     title: &str,
     description: &str,
 ) -> (gtk::CheckButton, ModernIcon) {
-    let icon = ModernIcon::new(kind, 24);
+    let icon = ModernIcon::new(kind, 20);
     icon.add_css_class("sc-card-icon");
     icon.widget().set_valign(gtk::Align::Start);
 
@@ -522,7 +526,7 @@ pub fn option_card(
 
 // ── 7. Stat Widget ──────────────────────────────────────────────────────────
 
-/// Standard Stat: label 12/500 muted, value 20/28 600 tabular, 4px indicator slot.
+/// Standard Stat: label 12/500 muted, value 16/24 500 tabular, 4px indicator slot.
 pub fn stat_widget(
     label: &str,
     value: &str,
@@ -605,7 +609,9 @@ pub fn icon_tile(child: &impl IsA<gtk::Widget>) -> gtk::Box {
     let tile = gtk::Box::builder()
         .width_request(ICON_TILE_SIZE)
         .height_request(ICON_TILE_SIZE)
-        .halign(gtk::Align::Center)
+        .hexpand(false)
+        .vexpand(false)
+        .halign(gtk::Align::Start)
         .valign(gtk::Align::Center)
         .css_classes(["sc-icon-tile"])
         .build();
@@ -618,8 +624,8 @@ pub fn icon_tile(child: &impl IsA<gtk::Widget>) -> gtk::Box {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialogSize {
     Sm, // 440px (Software Update)
-    Md, // 480px (About Developer)
-    Lg, // 560px
+    Md, // 480px
+    Lg, // 600px (About Developer)
 }
 
 impl DialogSize {
@@ -690,7 +696,7 @@ impl DialogPrimitive {
         title_stack.append(&title_label);
         title_stack.append(&desc_label);
 
-        let close_ic = ModernIcon::new(IconKind::Close, 14);
+        let close_ic = ModernIcon::new(IconKind::Close, 16);
         let close_button = gtk::Button::builder()
             .child(close_ic.widget())
             .css_classes(["sc-dialog-close-btn"])

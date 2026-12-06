@@ -84,6 +84,9 @@ struct Shown {
 
 pub struct Notifier {
     proxy: NotificationsProxy<'static>,
+    markup: tokio::sync::OnceCell<bool>,
+    app_icon_cache: Mutex<IconDirCache>,
+    image_hashes: Mutex<HashMap<String, ([u8; 32], String)>>,
     shown: Mutex<Shown>,
     /// (title, body, app) per key, for the reply window.
     shown_text: Mutex<HashMap<String, (String, String, String)>>,
@@ -97,6 +100,12 @@ pub struct Notifier {
     local_events: broadcast::Sender<PhoneCommand>,
 }
 
+#[derive(Default)]
+struct IconDirCache {
+    mtime: Option<std::time::SystemTime>,
+    by_pkg: HashMap<String, Option<String>>,
+}
+
 impl Notifier {
     /// Connects to the session bus; `to_phone` carries click/action results to the live session,
     /// `local_events` announces them to desktop helpers (see [`click_event`]).
@@ -108,6 +117,9 @@ impl Notifier {
         let proxy = NotificationsProxy::new(&conn).await?;
         let me = Arc::new(Self {
             proxy,
+            markup: tokio::sync::OnceCell::new(),
+            app_icon_cache: Mutex::default(),
+            image_hashes: Mutex::default(),
             shown: Mutex::default(),
             shown_text: Mutex::default(),
             to_phone,
@@ -117,6 +129,56 @@ impl Notifier {
         });
         tokio::spawn(me.clone().follow_signals());
         Ok(me)
+    }
+
+    async fn supports_markup(&self) -> bool {
+        *self
+            .markup
+            .get_or_init(|| async {
+                // Markup bodies fold "\n" into a space. Quickshell shells (Noctalia) render Qt
+                // StyledText without advertising body-markup, so treat them as markup servers too.
+                self.proxy.get_capabilities().await.is_ok_and(|c| c.iter().any(|c| c == "body-markup"))
+                    || self.proxy.get_server_information().await.is_ok_and(|(name, ..)| name == "quickshell")
+            })
+            .await
+    }
+
+    fn cached_app_icon_for(&self, pkg: &str) -> Option<String> {
+        let dir = smartconnect_fex::icons::default_cache_dir();
+        let mtime = std::fs::metadata(&dir).ok().and_then(|m| m.modified().ok());
+        {
+            let cache = self.app_icon_cache.lock().unwrap();
+            if cache.mtime == mtime {
+                if let Some(hit) = cache.by_pkg.get(pkg) {
+                    return hit.clone();
+                }
+            }
+        }
+        let found = cached_app_icon(&dir, pkg);
+        let mut cache = self.app_icon_cache.lock().unwrap();
+        if cache.mtime != mtime {
+            cache.mtime = mtime;
+            cache.by_pkg.clear();
+        }
+        cache.by_pkg.insert(pkg.to_owned(), found.clone());
+        found
+    }
+
+    fn save_image_cached(&self, name: &str, field: Option<&Value>) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let raw = field?.as_str()?;
+        if raw.trim().is_empty() {
+            return None;
+        }
+        let sha: [u8; 32] = Sha256::digest(raw.as_bytes()).into();
+        if let Some((prev, path)) = self.image_hashes.lock().unwrap().get(name) {
+            if *prev == sha && std::path::Path::new(path).exists() {
+                return Some(path.clone());
+            }
+        }
+        let path = save_image(name, field)?;
+        self.image_hashes.lock().unwrap().insert(name.to_owned(), (sha, path.clone()));
+        Some(path)
     }
 
     /// Shows a plain notification from the daemon itself (not one mirrored from the phone).
@@ -204,13 +266,15 @@ impl Notifier {
 
         // The phone's apk_icon is a white glyph on black; the phone's launcher icon (app-icon cache)
         // or a themed desktop icon looks far better.
-        let app_icon = cached_app_icon(&smartconnect_fex::icons::default_cache_dir(), &pkg)
+        let app_icon = self
+            .cached_app_icon_for(&pkg)
             .or_else(|| themed_icon(&pkg, &app))
-            .or_else(|| save_image(&format!("app-{}", sanitize(&pkg)), d.get("apk_icon")))
+            .or_else(|| self.save_image_cached(&format!("app-{}", sanitize(&pkg)), d.get("apk_icon")))
             .unwrap_or_default();
         // Without a picture the notification server shows `app_icon` instead.
-        let picture = save_image(&format!("pic-{}", sanitize(key)), d.get("big_picture"))
-            .or_else(|| save_image(&format!("person-{}", sanitize(key)), sender_avatar(n)));
+        let picture = self
+            .save_image_cached(&format!("pic-{}", sanitize(key)), d.get("big_picture"))
+            .or_else(|| self.save_image_cached(&format!("person-{}", sanitize(key)), sender_avatar(n)));
 
         // "default" = click on the notification body: reply if the app takes replies (opening the app
         // on the phone is usually blocked by Android's background-launch rules), else open on phone.
@@ -257,10 +321,7 @@ impl Notifier {
 
         let replaces = self.shown.lock().unwrap().by_key.get(key).copied().unwrap_or(0);
         let summary = title.clone();
-        // Markup bodies fold "\n" into a space. Quickshell shells (Noctalia) render Qt StyledText
-        // without advertising body-markup, so treat them as markup servers too.
-        let markup = self.proxy.get_capabilities().await.is_ok_and(|c| c.iter().any(|c| c == "body-markup"))
-            || self.proxy.get_server_information().await.is_ok_and(|(name, ..)| name == "quickshell");
+        let markup = self.supports_markup().await;
         let shown_body = if markup { markup_body(&body) } else { body.clone() };
         let id = self.proxy.notify(&app, replaces, &app_icon, &summary, &shown_body, &actions, hints, -1).await?;
         let mut shown = self.shown.lock().unwrap();
@@ -286,9 +347,13 @@ impl Notifier {
             .cloned()
             .unwrap_or_default();
         let qml = runtime_dir().join("reply.qml");
-        if let Err(e) = std::fs::write(&qml, include_str!("../desktop/reply.qml")) {
-            warn!("notifications: writing reply window: {e}");
-            return;
+        let qml_src = include_str!("../desktop/reply.qml");
+        let needs_write = std::fs::metadata(&qml).ok().is_none_or(|m| m.len() != qml_src.len() as u64);
+        if needs_write {
+            if let Err(e) = std::fs::write(&qml, qml_src) {
+                warn!("notifications: writing reply window: {e}");
+                return;
+            }
         }
         let socket = crate::control::socket_path();
         let key = key.to_owned();
@@ -422,19 +487,60 @@ pub fn body_text(d: &Value) -> String {
     first_non_empty(&[s("big_text"), s("content"), s("expand_summary")])
 }
 
+fn hash_value<H: std::hash::Hasher>(v: Option<&Value>, h: &mut H) {
+    use std::hash::Hash;
+    match v {
+        None => 0u8.hash(h),
+        Some(Value::Null) => 1u8.hash(h),
+        Some(Value::Bool(b)) => {
+            2u8.hash(h);
+            b.hash(h);
+        }
+        Some(Value::Number(n)) => {
+            3u8.hash(h);
+            if let Some(i) = n.as_i64() {
+                i.hash(h);
+            } else if let Some(u) = n.as_u64() {
+                u.hash(h);
+            } else if let Some(f) = n.as_f64() {
+                f.to_bits().hash(h);
+            }
+        }
+        Some(Value::String(s)) => {
+            4u8.hash(h);
+            s.hash(h);
+        }
+        Some(Value::Array(a)) => {
+            5u8.hash(h);
+            a.len().hash(h);
+            for item in a {
+                hash_value(Some(item), h);
+            }
+        }
+        Some(Value::Object(m)) => {
+            6u8.hash(h);
+            m.len().hash(h);
+            for (k, val) in m {
+                k.hash(h);
+                hash_value(Some(val), h);
+            }
+        }
+    }
+}
+
 /// Hash of everything that changes what the desktop shows (not the base64 images, which the phone
 /// re-encodes on every post).
 fn fingerprint(n: &Value) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let d = n.get("data").cloned().unwrap_or(Value::Null);
+    use std::hash::Hasher;
+    let d = n.get("data");
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for k in ["title", "conversation_title", "content", "big_text", "expand_summary", "priority"] {
-        d.get(k).map(Value::to_string).hash(&mut h);
+        hash_value(d.and_then(|v| v.get(k)), &mut h);
     }
     for k in ["messages", "message_persons", "line_text", "progress"] {
-        d.get(k).map(Value::to_string).hash(&mut h);
+        hash_value(d.and_then(|v| v.get(k)), &mut h);
     }
-    n.get("actions").map(Value::to_string).hash(&mut h);
+    hash_value(n.get("actions"), &mut h);
     h.finish()
 }
 

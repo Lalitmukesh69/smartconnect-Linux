@@ -126,9 +126,7 @@ impl Helpers {
         let mut backoff = Duration::from_secs(2);
         loop {
             // Wait for a verified phone session (the host is useless before the first one).
-            while !daemon.is_connected() {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
+            daemon.wait_until_connected().await;
             if host_running().await {
                 // Someone else's host (user-started, or one that outlived a daemon restart).
                 tokio::time::sleep(Duration::from_secs(5)).await;

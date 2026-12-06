@@ -84,7 +84,7 @@ def main():
 
     # 6. Update AI Prompt default text
     html = re.sub(
-        r'(Install and set up \\"Smart Connect for Linux\\" \()v[^)]+(\))',
+        r'(Install and set up "Smart Connect for Linux" \()v[^)]+(\))',
         rf'\g<1>{v_with_prefix}\g<2>',
         html
     )

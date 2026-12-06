@@ -224,7 +224,7 @@ pub struct CrossControlPage {
 }
 
 fn mode_card(kind: IconKind, title: &str, subtitle: &str) -> (gtk::ToggleButton, ModernIcon, gtk::Image) {
-    let icon = ModernIcon::new(kind, 24);
+    let icon = ModernIcon::new(kind, 20);
     icon.add_css_class("sc-card-icon");
 
     let title_lbl = gtk::Label::builder()
@@ -470,9 +470,16 @@ impl CrossControlPage {
         });
         self.canvas.add_controller(drag);
 
-        // Keep the drawing in step with the theme's accent colour.
+        // Keep the drawing in step with the theme's accent colour and light/dark state.
+        let style_mgr = adw::StyleManager::default();
         let weak = Rc::downgrade(self);
-        adw::StyleManager::default().connect_accent_color_rgba_notify(move |_| {
+        style_mgr.connect_accent_color_rgba_notify(move |_| {
+            if let Some(page) = weak.upgrade() {
+                page.canvas.queue_draw();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        style_mgr.connect_dark_notify(move |_| {
             if let Some(page) = weak.upgrade() {
                 page.canvas.queue_draw();
             }
@@ -706,19 +713,20 @@ impl CrossControlPage {
     fn draw(&self, _area: &gtk::DrawingArea, cr: &cairo::Context, w: f64, h: f64) {
         let g = Geometry::new(w, h, self.screen_aspect(), self.landscape.get());
         let layout = g.clamped(self.layout.get());
+        let pal = crate::tokens::active_palette();
 
-        // This PC's screen: 1.5px soft outline with label "This PC"
+        // This PC's screen: 1.5px border with sunken fill and primary-text label "This PC"
         let (x, y, sw, sh) = g.pc;
         rounded(cr, x, y, sw, sh, 8.0);
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.04);
+        cr.set_source_rgba(pal.sunken.0, pal.sunken.1, pal.sunken.2, pal.sunken.3);
         let _ = cr.fill_preserve();
-        cr.set_source_rgba(0.88, 0.90, 0.95, 0.40);
+        cr.set_source_rgba(pal.border.0, pal.border.1, pal.border.2, pal.border.3);
         cr.set_line_width(1.5);
         let _ = cr.stroke();
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.90);
+        cr.set_source_rgba(pal.text.0, pal.text.1, pal.text.2, pal.text.3);
         label(cr, "This PC", x + sw / 2.0, y + sh / 2.0, 13.0);
 
-        // Active edge bar: 3px accent indicator (#1F7A8C)
+        // Active edge bar: 3px accent indicator
         if self.drag.get().is_none() {
             let half = g.span_len(layout.edge) / 2.0;
             let (a, b) = (layout.center - half, layout.center + half);
@@ -728,7 +736,7 @@ impl CrossControlPage {
                 Edge::Top => (x + a * sw, y, x + b * sw, y),
                 Edge::Bottom => (x + a * sw, y + sh, x + b * sw, y + sh),
             };
-            cr.set_source_rgba(0.12, 0.48, 0.55, 1.0);
+            cr.set_source_rgba(pal.accent.0, pal.accent.1, pal.accent.2, pal.accent.3);
             cr.set_line_width(3.0);
             cr.set_line_cap(cairo::LineCap::Round);
             cr.move_to(x1, y1);
@@ -736,21 +744,21 @@ impl CrossControlPage {
             let _ = cr.stroke();
         }
 
-        // The phone: 1.5px #BFDBF7 outline with accent-tint fill
+        // The phone: 1.5px accent outline with accent-tint fill
         let (px, py) = self.drag.get().map(|(p, _)| p).unwrap_or_else(|| g.phone_at(layout));
         let (pw, ph) = g.phone;
         rounded(cr, px, py, pw, ph, 7.0);
-        cr.set_source_rgba(0.12, 0.48, 0.55, 0.18);
+        cr.set_source_rgba(pal.accent_tint.0, pal.accent_tint.1, pal.accent_tint.2, pal.accent_tint.3);
         let _ = cr.fill_preserve();
-        cr.set_source_rgba(0.75, 0.86, 0.97, 1.0);
+        cr.set_source_rgba(pal.accent.0, pal.accent.1, pal.accent.2, pal.accent.3);
         cr.set_line_width(1.5);
         let _ = cr.stroke();
         // Speaker slot
-        cr.set_source_rgba(0.75, 0.86, 0.97, 0.80);
+        cr.set_source_rgba(pal.accent.0, pal.accent.1, pal.accent.2, 0.55);
         rounded(cr, px + pw * 0.35, py + 4.0, pw * 0.3, 2.0, 1.0);
         let _ = cr.fill();
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.90);
-        label(cr, "Phone", px + pw / 2.0, py + ph / 2.0, 11.0);
+        cr.set_source_rgba(pal.text.0, pal.text.1, pal.text.2, pal.text.3);
+        label(cr, "Phone", px + pw / 2.0, py + ph / 2.0, 12.0);
     }
 }
 
@@ -765,7 +773,7 @@ fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
 }
 
 fn label(cr: &cairo::Context, text: &str, cx: f64, cy: f64, size: f64) {
-    cr.select_font_face("Helvetica", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+    cr.select_font_face("Inter", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
     cr.set_font_size(size);
     if let Ok(ext) = cr.text_extents(text) {
         cr.move_to(cx - ext.width() / 2.0 - ext.x_bearing(), cy - ext.height() / 2.0 - ext.y_bearing());

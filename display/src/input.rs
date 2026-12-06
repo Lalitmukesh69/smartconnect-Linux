@@ -64,8 +64,30 @@ pub struct TouchPoint {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct TouchPoints {
+    buf: [TouchPoint; 7],
+    len: u8,
+}
+
+impl TouchPoints {
+    #[cfg(test)]
+    fn from_slice(src: &[TouchPoint]) -> Self {
+        let mut me = Self { buf: [TouchPoint { x: 0, y: 0, flags: 0, id: 0 }; 7], len: src.len().min(7) as u8 };
+        me.buf[..me.len as usize].copy_from_slice(&src[..me.len as usize]);
+        me
+    }
+}
+
+impl std::ops::Deref for TouchPoints {
+    type Target = [TouchPoint];
+    fn deref(&self) -> &[TouchPoint] {
+        &self.buf[..self.len as usize]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Packet {
-    Touch { x: i32, y: i32, res_x: i32, res_y: i32, flags: u16, pointer_id: u16, time_ms: i32, points: Vec<TouchPoint> },
+    Touch { x: i32, y: i32, res_x: i32, res_y: i32, flags: u16, pointer_id: u16, time_ms: i32, points: TouchPoints },
     Mouse { dx: f32, dy: f32, res_x: i32, res_y: i32, flags: i32, wheel: f32, time_ms: i64 },
     Key { android_code: i32, flags: i32 },
     Pen { x: i32, y: i32, res_x: i32, res_y: i32, flags: u16, pressure: f32, time_ms: i64 },
@@ -88,13 +110,15 @@ pub fn decode(b: &[u8]) -> Option<Packet> {
     match i32_at(b, 0)? {
         0 => {
             let count = i32_at(b, 32).unwrap_or(0).clamp(0, 7) as usize;
-            let mut points = Vec::with_capacity(count);
+            let mut buf = [TouchPoint { x: 0, y: 0, flags: 0, id: 0 }; 7];
+            let mut len = 0usize;
             for i in 0..count {
                 let o = 36 + i * 12;
                 let (Some(x), Some(y), Some(flags), Some(id)) = (i32_at(b, o), i32_at(b, o + 4), u16_at(b, o + 8), u16_at(b, o + 10)) else {
                     break;
                 };
-                points.push(TouchPoint { x, y, flags, id });
+                buf[len] = TouchPoint { x, y, flags, id };
+                len += 1;
             }
             Some(Packet::Touch {
                 x: i32_at(b, 8)?,
@@ -104,7 +128,7 @@ pub fn decode(b: &[u8]) -> Option<Packet> {
                 flags: u16_at(b, 24)?,
                 pointer_id: u16_at(b, 26)?,
                 time_ms: i32_at(b, 28).unwrap_or(0),
-                points,
+                points: TouchPoints { buf, len: len as u8 },
             })
         }
         1 => Some(Packet::Key { android_code: i32_at(b, 8)?, flags: i32_at(b, 16)? }),
@@ -243,7 +267,7 @@ const DRAG_THRESHOLD: f64 = 12.0;
 /// Hold time (ms) after which a stationary single-finger tap becomes a right click.
 const LONG_PRESS_MS: i64 = 600;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Action {
     /// Absolute position in compositor-global logical px.
     MoveAbs(f64, f64),
@@ -254,6 +278,37 @@ pub enum Action {
     /// Finger scroll: continuous logical-px value (+ = down), and `None` to stop.
     FingerScroll(Option<(f64, f64)>),
     Key(u32, bool),
+}
+
+pub struct ActionBuf {
+    buf: [Action; 8],
+    len: u8,
+}
+
+impl ActionBuf {
+    fn new() -> Self {
+        Self { buf: [Action::Wheel(0); 8], len: 0 }
+    }
+
+    fn push(&mut self, a: Action) {
+        if (self.len as usize) < self.buf.len() {
+            self.buf[self.len as usize] = a;
+            self.len += 1;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn as_slice(&self) -> &[Action] {
+        &self.buf[..self.len as usize]
+    }
+}
+
+impl IntoIterator for ActionBuf {
+    type Item = Action;
+    type IntoIter = std::iter::Take<std::array::IntoIter<Action, 8>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.buf.into_iter().take(self.len as usize)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -295,8 +350,8 @@ impl Translator {
         (self.mods, self.locked)
     }
 
-    pub fn translate(&mut self, p: &Packet) -> Vec<Action> {
-        let mut out = Vec::new();
+    pub fn translate(&mut self, p: &Packet) -> ActionBuf {
+        let mut out = ActionBuf::new();
         match *p {
             Packet::Touch { x, y, res_x, res_y, flags, time_ms, ref points, .. } => {
                 let n = points.len().max(1);
@@ -422,7 +477,7 @@ impl Translator {
                 let Some(code) = android_to_evdev(android_code) else {
                     return out;
                 };
-                let toggle = |s: &mut Self, out: &mut Vec<Action>| {
+                let toggle = |s: &mut Self, out: &mut ActionBuf| {
                     out.push(Action::Key(code, true));
                     out.push(Action::Key(code, false));
                     if code == 58 {
@@ -671,7 +726,7 @@ mod tests {
     const T: (i32, i32, u32, u32) = (1920, 0, 2000, 1000);
 
     fn run(tr: &mut Translator, b: &[u8]) -> Vec<Action> {
-        tr.translate(&decode(b).unwrap())
+        tr.translate(&decode(b).unwrap()).as_slice().to_vec()
     }
 
     #[test]
@@ -679,7 +734,7 @@ mod tests {
         let p = decode(&touch(500, 250, 1, 77, &[(500, 250)])).unwrap();
         assert_eq!(
             p,
-            Packet::Touch { x: 500, y: 250, res_x: 1000, res_y: 500, flags: 1, pointer_id: 0, time_ms: 77, points: vec![TouchPoint { x: 500, y: 250, flags: 1, id: 0 }] }
+            Packet::Touch { x: 500, y: 250, res_x: 1000, res_y: 500, flags: 1, pointer_id: 0, time_ms: 77, points: TouchPoints::from_slice(&[TouchPoint { x: 500, y: 250, flags: 1, id: 0 }]) }
         );
     }
 

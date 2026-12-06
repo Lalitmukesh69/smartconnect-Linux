@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="color-scheme" content="light">
     <meta name="theme-color" content="#ffffff">
-    <title>Install Smart Connect for Linux (v0.2.0): Motorola Ready For &amp; Smart Connect Companion</title>
+    <title>Install Smart Connect for Linux (v0.3.0): Motorola Ready For &amp; Smart Connect Companion</title>
     <meta name="description"
         content="Official setup guide for Smart Connect for Linux, the open-source Motorola Ready For and Smart Connect companion for Wayland and X11. Mirror apps, extend displays, share mouse control, use your phone camera as a webcam, and sync notifications on Fedora, Ubuntu, Debian, and Arch.">
     <meta name="keywords"
@@ -20,7 +20,7 @@
     <!-- Open Graph / Facebook / Discord / LinkedIn -->
     <meta property="og:locale" content="en_US">
     <meta property="og:type" content="website">
-    <meta property="og:title" content="Install Smart Connect for Linux (v0.2.0)">
+    <meta property="og:title" content="Install Smart Connect for Linux (v0.3.0)">
     <meta property="og:description"
         content="Open-source Motorola Smart Connect and Ready For companion for Linux (Wayland &amp; X11). Screen mirroring, wireless display, Cross Control, webcam, files, and notifications on Fedora, Ubuntu, Debian, and Arch.">
     <meta property="og:url" content="https://lalitmukesh69.github.io/smartconnect-Linux/">
@@ -33,7 +33,7 @@
 
     <!-- Twitter / X -->
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Install Smart Connect for Linux (v0.2.0)">
+    <meta name="twitter:title" content="Install Smart Connect for Linux (v0.3.0)">
     <meta name="twitter:description"
         content="Open-source Motorola Smart Connect and Ready For companion for Linux. Screen mirroring, wireless display, Cross Control, webcam, and file sharing on Fedora, Ubuntu, and Arch.">
     <meta name="twitter:image" content="https://lalitmukesh69.github.io/smartconnect-Linux/og-image.png">
@@ -64,7 +64,7 @@
                 "alternateName": ["Motorola Smart Connect for Linux", "Ready For Linux"],
                 "operatingSystem": "Linux (Fedora, Ubuntu, Debian, Arch Linux)",
                 "applicationCategory": "UtilitiesApplication",
-                "softwareVersion": "0.2.0",
+                "softwareVersion": "0.3.0",
                 "url": "https://lalitmukesh69.github.io/smartconnect-Linux/",
                 "downloadUrl": "https://github.com/Lalitmukesh69/smartconnect-Linux/releases/latest",
                 "license": "https://www.gnu.org/licenses/gpl-3.0.html",
@@ -825,7 +825,7 @@
 
     <header>
         <div class="bar-in">
-            <a class="brand" href="#overview">Smart Connect for Linux<span>v0.2.0</span></a>
+            <a class="brand" href="#overview">Smart Connect for Linux<span>v0.3.0</span></a>
             <a class="gh" href="https://github.com/Lalitmukesh69/smartconnect-Linux" target="_blank"
                 rel="noopener noreferrer">GitHub</a>
         </div>
@@ -1038,8 +1038,8 @@ cd smartconnect-Linux
                             <div class="top"><span>Terminal · download, verify, make executable</span><button
                                     class="copy" type="button">Copy</button></div>
                             <pre tabindex="0"><code>curl -fsSL -o ~/.local/bin/smartconnect-gui \
-  https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.2.0/smartconnect-gui
-echo "375b657b5a308ee571c4814aae9a308bc21b72c42cfc535db4fca64150278827  $HOME/.local/bin/smartconnect-gui" | sha256sum -c -
+  https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.3.0/smartconnect-gui
+echo "af4ab2fa7cc66ca2e7759185d310a3506e10a606e58981876531172f20a6263c  $HOME/.local/bin/smartconnect-gui" | sha256sum -c -
 chmod +x ~/.local/bin/smartconnect-gui</code></pre>
                         </div>
                         <p class="mut">The second command should print <code>OK</code>. If it doesn't, delete the file
@@ -1301,7 +1301,7 @@ update-desktop-database -q ~/.local/share/applications 2&gt;/dev/null || true</c
                 var fwd = q('firewalld'), ufw = q('ufw');
                 var head = { fedora: 'Open TCP port 52020 (TLS WebSocket) and mDNS in firewalld:', ubuntu: 'Open TCP port 52020 (TLS WebSocket) and UDP port 5353 (mDNS) in ufw:', arch: 'Open TCP port 52020 (TLS WebSocket) and mDNS in the active firewall (if firewalld or ufw is enabled):' }[d];
                 var fw = { fedora: 'firewall-cmd --get-active-zones\n' + fwd, ubuntu: ufw, arch: '- For firewalld:\nfirewall-cmd --get-active-zones\n' + fwd + '\n- For ufw:\n' + ufw }[d];
-                return ['Install and set up "Smart Connect for Linux" (v0.2.0) on this Linux machine by running the exact commands below in order. Confirm before running sudo commands if needed, and stop to report any error.', '',
+                return ['Install and set up "Smart Connect for Linux" (v0.3.0) on this Linux machine by running the exact commands below in order. Confirm before running sudo commands if needed, and stop to report any error.', '',
                     '1. Install prerequisites and Rust toolchain (' + names[d] + '):', cmds(d, 'prereq')[0].textContent, '',
                     '2. Enable mDNS discovery and Bluetooth:', one('svc'), '',
                     '3. Clone and run the automated source installer:', one('install'), '',

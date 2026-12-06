@@ -89,7 +89,7 @@ Key: ✅ verified on a physical Motorola phone · 🟡 implemented and unit/mock
 - **Local Flatpak** (requires `flatpak-builder`, `podman`, or `docker`):
   ```bash
   ./packaging/flatpak/make-flatpak.sh
-  flatpak install dist/Smart_Connect-0.2.0-x86_64.flatpak
+  flatpak install dist/Smart_Connect-0.3.0-x86_64.flatpak
   flatpak run dev.smartconnect.Linux
   ```
 - **Local AppImage** (requires `docker`, or run with `DOCKER=podman`):

@@ -115,15 +115,10 @@ async fn wake(daemon: &Daemon, device: &bluer::Device, phone: &str) -> Result<St
     let frame = discovery::sealed_invite(daemon, &key)?;
     let result = write_invite(device, &frame).await;
     // Give the phone a moment to dial us over Wi-Fi, then drop the LE link (Windows idles ~60 s; we don't need to).
-    if result.is_ok() {
-        let until = Instant::now() + Duration::from_secs(8);
-        while Instant::now() < until && !daemon.is_connected() {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-    }
+    let connected = if result.is_ok() { daemon.wait_connected(Duration::from_secs(8)).await } else { daemon.is_connected() };
     let _ = device.disconnect().await;
     result?;
-    Ok(if daemon.is_connected() {
+    Ok(if connected || daemon.is_connected() {
         "connected (woke the phone over Bluetooth)".into()
     } else {
         "invite sent over Bluetooth; the phone should connect in a moment".into()

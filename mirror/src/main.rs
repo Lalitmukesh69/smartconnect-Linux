@@ -37,6 +37,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -129,7 +130,7 @@ impl Daemon {
 }
 
 /// Streams phone frames (and daemon-local events) for `services` into `tx` as `Ev::Phone`.
-fn watch(services: &[i64], tx: mpsc::Sender<Ev>) -> Result<()> {
+fn watch(services: &[i64], tx: EvTx) -> Result<()> {
     let watch = UnixStream::connect(socket_path()).context("is smartconnectd running?")?;
     (&watch).write_all(format!("{}\n", json!({ "cmd": "watch", "services": services })).as_bytes())?;
     std::thread::spawn(move || {
@@ -151,6 +152,42 @@ enum Ev {
     DaemonGone,
     /// A command on the host's control socket, with where to send the one-line reply.
     Ctl(Value, mpsc::Sender<String>),
+}
+
+thread_local! {
+    static MIRROR_DRAIN: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
+}
+
+#[derive(Clone)]
+struct EvTx {
+    tx: mpsc::Sender<Ev>,
+    queued: Arc<AtomicBool>,
+    ctx: Option<glib::MainContext>,
+}
+
+impl EvTx {
+    fn channel_only(tx: mpsc::Sender<Ev>) -> Self {
+        Self { tx, queued: Arc::new(AtomicBool::new(false)), ctx: None }
+    }
+
+    fn new(tx: mpsc::Sender<Ev>, ctx: glib::MainContext) -> Self {
+        Self { tx, queued: Arc::new(AtomicBool::new(false)), ctx: Some(ctx) }
+    }
+
+    fn send(&self, ev: Ev) -> std::result::Result<(), mpsc::SendError<Ev>> {
+        self.tx.send(ev)?;
+        if let Some(ctx) = &self.ctx {
+            if !self.queued.swap(true, Ordering::SeqCst) {
+                ctx.invoke(|| {
+                    let handler = MIRROR_DRAIN.with(|d| d.borrow().as_ref().cloned());
+                    if let Some(f) = handler {
+                        f();
+                    }
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -731,6 +768,8 @@ struct Host {
     last_resize_poll: Instant,
     /// The desktop resolution from the phone's last view invite (used for the "desktop" stream).
     view_resolution: Option<(i64, i64)>,
+    /// Cached daemon `pcAddress` to avoid opening a fresh socket per stream start.
+    cached_pc_address: Option<(Option<String>, Instant)>,
     /// One-shot process: quit once its sessions are gone.
     exit_when_idle: bool,
     sessions: HashMap<i64, Arc<Session>>,
@@ -912,9 +951,15 @@ impl Host {
                             title: self.title_for(&pkg),
                             headless,
                         };
-                        let filter = ice::CandidateFilter::current(
-                            daemon_status().as_ref().and_then(ice::pc_address_from_status),
-                        );
+                        let pc_addr = match &self.cached_pc_address {
+                            Some((addr, at)) if at.elapsed() < Duration::from_secs(30) => addr.clone(),
+                            _ => {
+                                let addr = daemon_status().as_ref().and_then(ice::pc_address_from_status);
+                                self.cached_pc_address = Some((addr.clone(), Instant::now()));
+                                addr
+                            }
+                        };
+                        let filter = ice::CandidateFilter::current(pc_addr);
                         println!(
                             "[{sid}] new session: pkg {pkg} {}x{}{}; ICE: offering {filter}",
                             body["width"],
@@ -1329,7 +1374,7 @@ fn host_call(req: &Value) -> Option<Value> {
     serde_json::from_str(&line).ok()
 }
 
-fn serve_control(tx: mpsc::Sender<Ev>) -> Result<()> {
+fn serve_control(tx: EvTx) -> Result<()> {
     let path = host_socket_path();
     if UnixStream::connect(&path).is_ok() {
         bail!("a host is already running ({})", path.display());
@@ -1366,7 +1411,7 @@ fn serve_control(tx: mpsc::Sender<Ev>) -> Result<()> {
 /// With `json`, prints the list as one JSON array (`pkg`, `name`, `cmp`, `userId`, `work`) instead of TSV.
 fn list_apps(json: bool) -> Result<()> {
     let (tx, rx) = mpsc::channel();
-    watch(&[17], tx)?;
+    watch(&[17], EvTx::channel_only(tx))?;
     let d = Daemon::connect()?;
     std::thread::sleep(Duration::from_millis(200));
     d.send(17, json!({ "ver": "1", "cmd": 2 }));
@@ -1463,7 +1508,8 @@ fn main() -> Result<()> {
     gst::init()?;
     let main_loop = glib::MainLoop::new(None, false);
 
-    let (tx, rx) = mpsc::channel::<Ev>();
+    let (raw_tx, rx) = mpsc::channel::<Ev>();
+    let tx = EvTx::new(raw_tx, main_loop.context());
     watch(&[1, 15, 17, actions::SERVICE_LOCAL_EVENTS], tx.clone())?;
     let d = Daemon::connect()?;
     let is_host = mode == "--host";
@@ -1485,6 +1531,7 @@ fn main() -> Result<()> {
         resize,
         last_resize_poll: Instant::now(),
         view_resolution: None,
+        cached_pc_address: None,
         exit_when_idle: !is_host,
         sessions: HashMap::new(),
         queue: VecDeque::new(),
@@ -1506,31 +1553,100 @@ fn main() -> Result<()> {
         }
     }
 
+    let wanted_tick = |h: &Host| -> Option<Duration> {
+        if !h.sessions.is_empty() {
+            Some(Duration::from_millis(if h.resize { 100 } else { 150 }))
+        } else if h.inflight.is_some() {
+            Some(Duration::from_secs(1))
+        } else {
+            None
+        }
+    };
+    fn sync_mirror_tick(
+        h: &Rc<RefCell<Host>>,
+        tick_slot: &Rc<RefCell<Option<(Duration, glib::SourceId)>>>,
+        wanted: Option<Duration>,
+    ) {
+        let current = tick_slot.borrow().as_ref().map(|(d, _)| *d);
+        if wanted == current {
+            return;
+        }
+        if let Some((_, old)) = tick_slot.borrow_mut().take() {
+            old.remove();
+        }
+        if let Some(dur) = wanted {
+            let h_tick = h.clone();
+            let slot_tick = tick_slot.clone();
+            let id = glib::timeout_add_local(dur, move || {
+                let next = {
+                    let mut h = h_tick.borrow_mut();
+                    h.tick();
+                    if !h.sessions.is_empty() {
+                        Some(Duration::from_millis(if h.resize { 100 } else { 150 }))
+                    } else if h.inflight.is_some() {
+                        Some(Duration::from_secs(1))
+                    } else {
+                        None
+                    }
+                };
+                if next != Some(dur) {
+                    slot_tick.borrow_mut().take();
+                    if next.is_some() {
+                        sync_mirror_tick(&h_tick, &slot_tick, next);
+                    }
+                    return glib::ControlFlow::Break;
+                }
+                glib::ControlFlow::Continue
+            });
+            *tick_slot.borrow_mut() = Some((dur, id));
+        }
+    }
+    let tick_slot: Rc<RefCell<Option<(Duration, glib::SourceId)>>> = Rc::default();
+    let sync_tick: Rc<dyn Fn(bool)> = {
+        let h = host.clone();
+        let tick_slot = tick_slot.clone();
+        Rc::new(move |alive: bool| {
+            let wanted = alive.then(|| wanted_tick(&h.borrow())).flatten();
+            sync_mirror_tick(&h, &tick_slot, wanted);
+        })
+    };
     {
         let h = host.clone();
-        glib::timeout_add_local(Duration::from_millis(15), move || {
-            let mut h = h.borrow_mut();
-            while let Ok(ev) = rx.try_recv() {
-                match ev {
-                    Ev::DaemonGone => {
-                        h.close_all("daemon went away", false);
-                        h.main_loop.quit();
-                        return glib::ControlFlow::Break;
-                    }
-                    Ev::Phone(svc, data) => {
-                        if let Err(e) = h.on_frame(svc, &data) {
-                            eprintln!("handling svc {svc}: {e:#}");
+        let queued = tx.queued.clone();
+        let sync_tick = sync_tick.clone();
+        let drain: Rc<dyn Fn()> = Rc::new(move || {
+            queued.store(false, Ordering::SeqCst);
+            let alive = {
+                let mut h = h.borrow_mut();
+                while let Ok(ev) = rx.try_recv() {
+                    match ev {
+                        Ev::DaemonGone => {
+                            h.close_all("daemon went away", false);
+                            h.main_loop.quit();
+                            drop(h);
+                            sync_tick(false);
+                            return;
+                        }
+                        Ev::Phone(svc, data) => {
+                            if let Err(e) = h.on_frame(svc, &data) {
+                                eprintln!("handling svc {svc}: {e:#}");
+                            }
+                        }
+                        Ev::Ctl(v, reply) => {
+                            let r = h.on_ctl(&v);
+                            let _ = reply.send(r.to_string());
                         }
                     }
-                    Ev::Ctl(v, reply) => {
-                        let r = h.on_ctl(&v);
-                        let _ = reply.send(r.to_string());
-                    }
                 }
-            }
-            h.tick();
-            glib::ControlFlow::Continue
+                h.tick();
+                true
+            };
+            sync_tick(alive);
         });
+        MIRROR_DRAIN.with(|d| *d.borrow_mut() = Some(drain.clone()));
+        if tx.queued.load(Ordering::SeqCst) {
+            drain();
+        }
     }
     for sig in [2, 15] {
         let h = host.clone();
@@ -1566,6 +1682,10 @@ fn main() -> Result<()> {
         ),
     }
     main_loop.run();
+    MIRROR_DRAIN.with(|d| *d.borrow_mut() = None);
+    if let Some((_, id)) = tick_slot.borrow_mut().take() {
+        id.remove();
+    }
     if is_host {
         let _ = std::fs::remove_file(host_socket_path());
     }
@@ -1607,6 +1727,7 @@ mod tests {
             resize: false,
             last_resize_poll: Instant::now(),
             view_resolution: None,
+            cached_pc_address: None,
             exit_when_idle: false,
             sessions: HashMap::new(),
             queue: VecDeque::new(),

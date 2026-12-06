@@ -8,6 +8,7 @@
 //! session is persistent and the restore token is kept, so later starts don't ask again.
 
 use std::num::NonZero;
+use std::os::fd::BorrowedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -150,6 +151,7 @@ enum Ev {
     Ei(Option<Result<EiEvent, reis::Error>>),
     Daemon(std::io::Result<()>),
     Tick,
+    Stop,
     /// A portal signal stream ended.
     Ended(&'static str),
 }
@@ -181,7 +183,16 @@ async fn run_async(mut core: Core) -> Result<()> {
     ic.enable(&session, Default::default()).await.context("InputCapture.Enable")?;
 
     let watch = Async::new(core.daemon.watch.try_clone()?)?;
-    let mut tick = Timer::interval(Duration::from_millis(8));
+    let stop_async = {
+        let fd = crate::stop_fd();
+        if fd >= 0 {
+            // SAFETY: `STOP_FD` remains open for the lifetime of the process.
+            let owned = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
+            Some(Async::new(owned)?)
+        } else {
+            None
+        }
+    };
     let mut cap = Capture { activation: None, zone: None };
     let mut saw_discrete = false;
 
@@ -196,6 +207,7 @@ async fn run_async(mut core: Core) -> Result<()> {
             break Ok(());
         }
         let mut action = Action::None;
+        let busy = core.busy();
         let ev = or(
             or(
                 or(
@@ -209,10 +221,25 @@ async fn run_async(mut core: Core) -> Result<()> {
             ),
             or(
                 or(async { Ev::Ei(ei_events.next().await) }, async { Ev::Daemon(watch.readable().await) }),
-                async {
-                    tick.next().await;
-                    Ev::Tick
-                },
+                or(
+                    async {
+                        if busy {
+                            Timer::after(Duration::from_millis(8)).await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                        Ev::Tick
+                    },
+                    async {
+                        match stop_async.as_ref() {
+                            Some(s) => {
+                                let _ = s.readable().await;
+                            }
+                            None => std::future::pending::<()>().await,
+                        }
+                        Ev::Stop
+                    },
+                ),
             ),
         )
         .await;
@@ -298,6 +325,7 @@ async fn run_async(mut core: Core) -> Result<()> {
                 }
             }
             Ev::Tick => core.tick(),
+            Ev::Stop => break Ok(()),
         }
         match action {
             Action::None => {}

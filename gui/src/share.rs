@@ -57,9 +57,13 @@ enum Milestone {
 }
 
 /// The latest milestone in the share log (later lines win).
+#[cfg(test)]
 fn milestone(log: &str) -> Milestone {
-    let mut m = Milestone::Starting;
-    for line in log.lines() {
+    milestone_step(Milestone::Starting, log)
+}
+
+fn milestone_step(mut m: Milestone, delta: &str) -> Milestone {
+    for line in delta.lines() {
         if line.contains("phone connected for file sharing") {
             m = Milestone::PhoneConnected;
         } else if line.contains("replied type:1") {
@@ -111,6 +115,41 @@ struct State {
     error: Option<String>,
     /// A restart is scheduled.
     restart_pending: bool,
+    /// Byte offset + latest milestone read from `log_path()` so `refresh` only scans new lines.
+    log_offset: u64,
+    log_milestone: Milestone,
+}
+
+impl State {
+    fn update_milestone(&mut self) -> Milestone {
+        if self.log_milestone == Milestone::PhoneConnected {
+            return Milestone::PhoneConnected;
+        }
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut f) = File::open(log_path()) else { return self.log_milestone };
+        let Ok(len) = f.metadata().map(|m| m.len()) else { return self.log_milestone };
+        if len < self.log_offset {
+            self.log_offset = 0;
+            self.log_milestone = Milestone::Starting;
+        }
+        if len == self.log_offset {
+            return self.log_milestone;
+        }
+        let start = if len.saturating_sub(self.log_offset) > 32 * 1024 {
+            len - 32 * 1024
+        } else {
+            self.log_offset
+        };
+        if f.seek(SeekFrom::Start(start)).is_ok() {
+            let mut buf = Vec::new();
+            if f.read_to_end(&mut buf).is_ok() {
+                self.log_offset = start + buf.len() as u64;
+                let text = String::from_utf8_lossy(&buf);
+                self.log_milestone = milestone_step(self.log_milestone, &text);
+            }
+        }
+        self.log_milestone
+    }
 }
 
 pub struct ShareSection {
@@ -170,7 +209,15 @@ impl ShareSection {
             hidden,
             delete,
             status,
-            st: RefCell::new(State { connected: false, child: None, offered_at: None, error: None, restart_pending: false }),
+            st: RefCell::new(State {
+                connected: false,
+                child: None,
+                offered_at: None,
+                error: None,
+                restart_pending: false,
+                log_offset: 0,
+                log_milestone: Milestone::Starting,
+            }),
             syncing: std::cell::Cell::new(false),
             watching: std::cell::Cell::new(false),
             on_changed: RefCell::default(),
@@ -312,6 +359,8 @@ impl ShareSection {
                 st.child = Some(child);
                 st.offered_at = None;
                 st.error = None;
+                st.log_offset = 0;
+                st.log_milestone = Milestone::Starting;
             }
             Err(e) => self.st.borrow_mut().error = Some(e),
         }
@@ -426,8 +475,7 @@ impl ShareSection {
         let text = {
             let mut st = self.st.borrow_mut();
             if st.child.is_some() {
-                let log = std::fs::read_to_string(log_path()).unwrap_or_default();
-                match milestone(&log) {
+                match st.update_milestone() {
                     Milestone::PhoneConnected => {
                         "The phone has the folder: Smart Connect's Files tab, or the phone's Files app.".to_owned()
                     }

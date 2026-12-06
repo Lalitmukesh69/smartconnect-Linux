@@ -421,7 +421,7 @@ pub fn build_update_dialog_for_state(
     if let UpdateDialogState::UpdateAvailable { release, .. } = state {
         let new_ver_box = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(SPACE_2).build();
         let old_badge = gtk::Label::builder().label(current_version).css_classes(["sc-version-pill", "dim"]).build();
-        let arr = ModernIcon::new(IconKind::ChevronRight, 11);
+        let arr = ModernIcon::new(IconKind::ChevronRight, 16);
         let new_badge = gtk::Label::builder().label(release.tag_name.trim_start_matches('v')).css_classes(["sc-version-pill", "accent"]).build();
         new_ver_box.append(&old_badge);
         new_ver_box.append(arr.widget());
@@ -436,7 +436,7 @@ pub fn build_update_dialog_for_state(
         .valign(gtk::Align::Center)
         .build();
     let source_lbl = gtk::Label::builder().label("GitHub releases").css_classes(["sc-dialog-row-value"]).build();
-    let (source_link_btn, _) = icon_button(IconKind::ExternalLink, 12, "Open releases page on GitHub");
+    let (source_link_btn, _) = icon_button(IconKind::ExternalLink, 16, "Open releases page on GitHub");
     source_link_btn.set_size_request(32, 32);
     source_link_btn.add_css_class("sc-btn-ghost");
     let d_weak = prim.dialog.downgrade();
@@ -483,7 +483,7 @@ pub fn build_update_dialog_for_state(
         .css_classes(["sc-dialog-path-val"])
         .build();
 
-    let (copy_btn, _) = icon_button(IconKind::Copy, 13, "Copy path");
+    let (copy_btn, _) = icon_button(IconKind::Copy, 16, "Copy path");
     copy_btn.set_size_request(32, 32);
     copy_btn.add_css_class("sc-btn-ghost");
     let fp = full_path.clone();
@@ -539,7 +539,7 @@ pub fn build_update_dialog_for_state(
             prim.footer_actions.append(&done_btn);
         }
         UpdateDialogState::UpToDate { checked_caption } => {
-            let chk = ModernIcon::new(IconKind::Check, 24);
+            let chk = ModernIcon::new(IconKind::Check, 20);
             center_tile_child(chk.widget());
             status_tile.append(chk.widget());
             headline_lbl.set_label("Smart Connect is up to date");
@@ -560,7 +560,7 @@ pub fn build_update_dialog_for_state(
             prim.footer_actions.append(&done_btn);
         }
         UpdateDialogState::UpdateAvailable { release, matched_asset } => {
-            let arrow = ModernIcon::new(IconKind::ArrowDown, 24);
+            let arrow = ModernIcon::new(IconKind::ArrowDown, 20);
             center_tile_child(arrow.widget());
             status_tile.append(arrow.widget());
             headline_lbl.set_label(&format!("Version {} is available", release.tag_name));
@@ -623,7 +623,7 @@ pub fn build_update_dialog_for_state(
             prim.footer_actions.append(&update_now_btn);
         }
         UpdateDialogState::Downloading { fraction, cur_mb, total_mb } => {
-            let arrow = ModernIcon::new(IconKind::ArrowDown, 24);
+            let arrow = ModernIcon::new(IconKind::ArrowDown, 20);
             center_tile_child(arrow.widget());
             status_tile.append(arrow.widget());
             headline_lbl.set_label("Downloading update…");
@@ -653,7 +653,7 @@ pub fn build_update_dialog_for_state(
             prim.footer_actions.append(&cancel_btn);
         }
         UpdateDialogState::ReadyToRestart => {
-            let chk = ModernIcon::new(IconKind::Check, 24);
+            let chk = ModernIcon::new(IconKind::Check, 20);
             center_tile_child(chk.widget());
             status_tile.append(chk.widget());
             headline_lbl.set_label("Update ready to install");
@@ -675,7 +675,7 @@ pub fn build_update_dialog_for_state(
         }
         UpdateDialogState::Error { message, details } => {
             status_tile.add_css_class("danger");
-            let err_ic = ModernIcon::new(IconKind::WifiOff, 24);
+            let err_ic = ModernIcon::new(IconKind::WifiOff, 20);
             center_tile_child(err_ic.widget());
             status_tile.append(err_ic.widget());
             headline_lbl.set_label("Couldn't check for updates");
@@ -834,30 +834,44 @@ pub fn present_update_dialog(parent: &impl IsA<gtk::Widget>, _auto_mode: bool) {
                     let (prog_tx, prog_rx) = async_channel::bounded::<f64>(32);
 
                     let dl_task = gio::spawn_blocking(move || -> Result<(), String> {
-                        let out = Command::new("curl")
-                            .args(["-fL", "-m", "180", "-o", dest_path.to_str().unwrap_or_default(), &url])
+                        use std::io::{BufWriter, Read, Write};
+                        let mut child = Command::new("curl")
+                            .args(["-fL", "-m", "180", &url])
                             .stdin(Stdio::null())
-                            .output()
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::piped())
+                            .spawn()
                             .map_err(|e| format!("curl execution failed: {e}"))?;
-
+                        let mut stdout = child.stdout.take().ok_or("curl stdout unavailable")?;
+                        let file = std::fs::File::create(&dest_path)
+                            .map_err(|e| format!("failed to create download file: {e}"))?;
+                        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+                        let mut buf = [0u8; 64 * 1024];
+                        let mut downloaded: u64 = 0;
+                        let mut last_pct: i32 = -1;
+                        loop {
+                            let n = stdout.read(&mut buf).map_err(|e| format!("download read error: {e}"))?;
+                            if n == 0 {
+                                break;
+                            }
+                            writer.write_all(&buf[..n]).map_err(|e| format!("download write error: {e}"))?;
+                            downloaded += n as u64;
+                            if total_size > 0 {
+                                let frac = (downloaded as f64) / (total_size as f64);
+                                let pct = (frac * 100.0) as i32;
+                                if pct != last_pct {
+                                    last_pct = pct;
+                                    let _ = prog_tx.try_send(frac.clamp(0.05, 0.98));
+                                }
+                            }
+                        }
+                        writer.flush().map_err(|e| format!("download flush error: {e}"))?;
+                        let out = child.wait_with_output().map_err(|e| format!("curl wait failed: {e}"))?;
                         if !out.status.success() {
                             let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
                             return Err(if err.is_empty() { format!("Download failed ({})", out.status) } else { err });
                         }
                         Ok(())
-                    });
-
-                    let dest_for_poll = download_file.clone();
-                    let poll_tx = prog_tx.clone();
-                    let poll_source = glib::timeout_add_local(Duration::from_millis(150), move || {
-                        if let Ok(meta) = std::fs::metadata(&dest_for_poll) {
-                            let cur_len = meta.len();
-                            if total_size > 0 {
-                                let frac = (cur_len as f64) / (total_size as f64);
-                                let _ = poll_tx.try_send(frac.clamp(0.05, 0.98));
-                            }
-                        }
-                        glib::ControlFlow::Continue
                     });
 
                     let state_cell_prog = state_cell_done.clone();
@@ -877,7 +891,6 @@ pub fn present_update_dialog(parent: &impl IsA<gtk::Widget>, _auto_mode: bool) {
 
                     glib::spawn_future_local(async move {
                         let res = dl_task.await.unwrap_or_else(|_| Err("Download thread panicked".to_owned()));
-                        poll_source.remove();
 
                         if is_canc.get() {
                             let _ = std::fs::remove_file(&download_file);

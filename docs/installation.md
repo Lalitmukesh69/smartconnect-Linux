@@ -9,7 +9,7 @@ systemd user service, which firewall ports to open, and how to set up the option
 - [What you need](#what-you-need)
 - [Packages](#packages): [Arch Linux](#arch-linux), [Debian and Ubuntu](#debian-and-ubuntu-untested), [Fedora](#fedora-untested)
 - [System services](#system-services)
-- [Build and install](#build-and-install): [`install.sh`](#packaginginstallsh) · [by hand](#building-by-hand) · [Arch package](#arch-linux-package) · [how the programs find each other](#how-the-programs-find-each-other)
+- [Build and install](#build-and-install): [`install.sh`](#packaginginstallsh) · [by hand](#building-by-hand) · [Arch package](#arch-linux-package) · [RPM package](#rpm-package-fedora-and-opensuse) · [how the programs find each other](#how-the-programs-find-each-other)
 - [The systemd user service](#the-systemd-user-service)
 - [Firewall](#firewall)
 - [Noctalia plugin](#noctalia-plugin) · [GTK app](#gtk-app) · [Quick-reply window](#quick-reply-window)
@@ -18,9 +18,7 @@ systemd user service, which firewall ports to open, and how to set up the option
 
 ## Flatpak
 
-Flatpak provides an isolated, sandboxed environment with dependencies included. Users can download
-and install the standalone `.flatpak` bundle with one command or double-click in GNOME Software
-or KDE Discover.
+Flatpak provides an isolated, sandboxed environment (`org.gnome.Platform//50`, GTK 4.22, libadwaita 1.9, GStreamer 1.26) with dependencies and bundled CLI helpers (`wl-clipboard`, `avahi` tools, `xkbcli`) included. Users can install the standalone `.flatpak` bundle with one command or double-click in GNOME Software or KDE Discover.
 
 ### Build and Install
 
@@ -28,21 +26,36 @@ or KDE Discover.
 > [Releases page](https://github.com/Lalitmukesh69/smartconnect-Linux/releases) yet, so
 > build the bundle locally from the repository first.
 
-1. Build the bundle (outputs `dist/Smart_Connect-0.2.0-x86_64.flatpak` and `dist/dev.smartconnect.Linux.flatpak`):
+1. Build the bundle (outputs `dist/Smart_Connect-0.3.0-x86_64.flatpak` and `dist/dev.smartconnect.Linux.flatpak`):
    ```sh
    ./packaging/flatpak/make-flatpak.sh
    ```
    If `flatpak-builder` is installed locally, it builds using host tools. If not, it automatically uses
-   a container with Podman or Docker.
+   a cached Fedora container (`packaging/flatpak/Containerfile`) with Podman or Docker and vendors local Cargo crates offline when available.
 2. Install the bundle:
    ```sh
-   flatpak install dist/Smart_Connect-0.2.0-x86_64.flatpak
+   flatpak install --user dist/Smart_Connect-0.3.0-x86_64.flatpak
    ```
    Or double-click the `.flatpak` file in GNOME Software or KDE Discover.
 3. Launch Smart Connect from your application launcher or terminal:
    ```sh
    flatpak run dev.smartconnect.Linux
    ```
+
+### Flatpak Sandbox Capabilities & Caveats
+
+Verified inside the `dev.smartconnect.Linux` sandbox on Fedora 44 (Wayland / niri with Xwayland):
+
+- **Works inside the sandbox:**
+  - `smartconnect-gui` (GTK 4.22 / libadwaita 1.9), desktop notifications (`org.freedesktop.Notifications`), and system tray (`StatusNotifierItem`).
+  - `smartconnectd` with BlueZ BLE GATT server & advertising (`--allow=bluetooth`, `--system-talk-name=org.bluez`) and Avahi mDNS advertise/browse (`org.freedesktop.Avahi`).
+  - Clipboard via Xwayland XFixes (`--socket=x11`) and bundled `wl-copy`/`wl-paste`.
+  - Webcam backend readiness (`smartconnect-webcam --check --json`: PipeWire `pipewiresink`, `v4l2sink`, `webrtcbin`, `nicesrc`, `avdec_h264`, `vah264dec`, and `/sys/class/video4linux` visibility).
+  - FreeDesktop portals (`InputCapture`, `ScreenCast`, `RemoteDesktop`, `Background`).
+- **Sandbox limitations (prefer native/source installs if you need these):**
+  - **wlroots / niri Wayland restrictions:** Compositors enforcing Wayland `wp_security_context_manager_v1` hide `wlr-layer-shell` (Cross Control), `ext`/`wlr-data-control` (falling back to Xwayland XFixes when Xwayland is active), and host compositor CLI sockets (`niri msg`) from Flatpak apps. Portal-based desktops (GNOME 45+) use the FreeDesktop `InputCapture` and `ScreenCast`/`RemoteDesktop` portals instead.
+  - **FUSE phone storage mount (`smartconnect-files mount`):** Mounting `/sdcard` at `~/Phone` via `fusermount3` is blocked across Flatpak's mount namespace (`smartconnect-files serve` for sharing PC folders to the phone over TCP 2049 is unaffected).
+  - **Background service:** `systemctl --user` is unavailable inside the sandbox, so `smartconnect-gui` manages `smartconnectd` as a child process while running or minimized to the tray (ensure `avahi-daemon` and `bluetooth` are active on the host).
 
 ## AppImage
 
@@ -220,7 +233,7 @@ sudo dnf install git gcc pkgconf-pkg-config dbus-devel wayland-devel \
   avahi avahi-tools bluez wl-clipboard NetworkManager fuse3 \
   gstreamer1-devel gstreamer1-plugins-base-devel gstreamer1-plugins-bad-free-devel \
   gstreamer1-plugins-good gstreamer1-plugins-bad-free libnice-gstreamer1 \
-  gstreamer1-plugin-libav gstreamer1-plugin-pipewire \
+  gstreamer1-plugin-libav pipewire-gstreamer \
   gtk4-devel libadwaita-devel
 ```
 
@@ -307,21 +320,60 @@ The binaries land in `target/release/`, or in the directory `CARGO_TARGET_DIR` o
 
 ### Arch Linux package
 
-`packaging/arch/PKGBUILD` builds a package from the checkout it sits in; nothing but the crates is
-downloaded:
+There are two ways to build for Arch Linux:
+
+- **Local checkout:** `packaging/arch/PKGBUILD` builds a `.pkg.tar.zst` package directly from the
+  checkout it sits in (`nothing but the crates is downloaded`), either natively on Arch or in an Arch
+  container via `./packaging/arch/make-arch.sh` (which writes
+  `dist/smartconnect-linux-*.pkg.tar.zst`):
+
+  ```sh
+  cd packaging/arch
+  makepkg -si
+  # or from the repo root using Podman/Docker:
+  ./packaging/arch/make-arch.sh && sudo pacman -U ./dist/smartconnect-linux-*.pkg.tar.zst
+  ```
+
+- **AUR packages (`packaging/arch/aur/`):** ready-to-publish AUR directories (`PKGBUILD`,
+  `.SRCINFO`, and `smartconnect-linux.install`) for both the tagged release tarball
+  ([`smartconnect-linux`](../packaging/arch/aur/smartconnect-linux/)) and VCS
+  ([`smartconnect-linux-git`](../packaging/arch/aur/smartconnect-linux-git/)). To regenerate both
+  `.SRCINFO` files without running a full Arch compile, run:
+
+  ```sh
+  ./packaging/arch/make-arch.sh --srcinfo-only
+  ```
+
+All Arch packages install the eight binaries to `/usr/bin`, the unit to `/usr/lib/systemd/user/`,
+both desktop entries (`dev.smartconnect.Linux.desktop` and `dev.smartconnect.Display.desktop`),
+AppStream metadata, icons, and the Noctalia plugin to
+`/usr/share/smartconnect-linux/noctalia-plugin/smart-connect` for each user to copy (the install
+message shows the commands). Each user then runs `systemctl --user enable --now smartconnectd`.
+Use either the package or `install.sh`, not both. Set `CARGO_TARGET_DIR` to reuse an existing build
+directory when building locally. Each PKGBUILD turns off makepkg's `lto` option (`!lto`):
+with it, `ring`'s C code is compiled as GCC LTO bitcode and the link fails with undefined
+`ring_core_*` symbols. The local-checkout PKGBUILD also disables `-debug` split packages (`!debug`)
+to match the workspace `[profile.release]` `strip = "symbols"` setting.
+
+### RPM package (Fedora and openSUSE)
+
+`packaging/rpm/smartconnect-linux.spec` and `packaging/rpm/make-rpm.sh` build both an installable
+binary RPM and an offline-vendored source RPM (`.src.rpm`) suitable for Fedora COPR:
 
 ```sh
-cd packaging/arch
-makepkg -si
+./packaging/rpm/make-rpm.sh
+sudo dnf install ./dist/smartconnect-linux-*.x86_64.rpm   # Fedora
 ```
 
-It installs the binaries to `/usr/bin`, the unit to `/usr/lib/systemd/user/`, the launcher and icon,
-and the Noctalia plugin to `/usr/share/smartconnect-linux/noctalia-plugin/smart-connect` for each
-user to copy (the install message shows the commands). Each user then runs
-`systemctl --user enable --now smartconnectd`. Use either the package or `install.sh`, not both.
-Set `CARGO_TARGET_DIR` to reuse an existing build directory. The PKGBUILD turns off makepkg's `lto`
-option: with it, ring's C code is compiled as GCC LTO bitcode and the link fails with undefined
-`ring_core_*` symbols. It is for a local checkout only; it isn't an AUR package.
+It installs all eight binaries to `/usr/bin`, the systemd user unit to `/usr/lib/systemd/user/`,
+both desktop entries (`dev.smartconnect.Linux.desktop` and `dev.smartconnect.Display.desktop`), icons,
+AppStream metadata, and the Noctalia plugin to `/usr/share/smartconnect-linux/noctalia-plugin/smart-connect`
+for each user to copy. After installing, each user runs `systemctl --user enable --now smartconnectd`
+and `smartconnectd pair`. On Fedora, the spec targets `pipewire-gstreamer`, `libnice-gstreamer1`,
+`gstreamer1-plugin-libav`, and recommends `fuse3`, `NetworkManager`, and `libxkbcommon-utils` (`xkbcli`).
+Fedora COPR builds can use `dist/smartconnect-linux-*.src.rpm` directly (it embeds vendored Cargo crates
+for offline Mock chroots). openSUSE package rules are included in the spec (`%if 0%{?suse_version}`)
+but have not been tested on openSUSE yet.
 
 ### How the programs find each other
 

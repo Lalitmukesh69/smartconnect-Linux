@@ -11,9 +11,34 @@
 //! Unknown or missing fields fall back to defaults, so both files survive other versions.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+#[derive(Clone, PartialEq, Eq)]
+struct FileStamp {
+    path: PathBuf,
+    stamp: Option<(u64, SystemTime)>,
+}
+
+impl FileStamp {
+    fn of(path: PathBuf) -> Self {
+        let stamp = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| Some((m.len(), m.modified().ok()?)));
+        Self { path, stamp }
+    }
+}
+
+struct PrefsCache {
+    gui: FileStamp,
+    display: FileStamp,
+    prefs: Prefs,
+}
+
+static PREFS_CACHE: Mutex<Option<PrefsCache>> = Mutex::new(None);
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -23,9 +48,39 @@ pub struct Prefs {
     pub apps: AppsPrefs,
     pub window: WindowPrefs,
     pub updates: UpdatePrefs,
+    pub appearance: AppearancePrefs,
     /// Optional PC-side display nickname for the paired phone.
     #[serde(rename = "deviceAlias", skip_serializing_if = "Option::is_none")]
     pub device_alias: Option<String>,
+}
+
+/// Appearance and sidebar layout preferences.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AppearancePrefs {
+    /// Theme mode: `day`, `night`, or `system`.
+    pub theme: String,
+    /// Whether the left sidebar is compact (icons only) or expanded.
+    pub sidebar_compact: bool,
+}
+
+impl Default for AppearancePrefs {
+    fn default() -> Self {
+        Self {
+            theme: "day".into(),
+            sidebar_compact: false,
+        }
+    }
+}
+
+impl AppearancePrefs {
+    pub fn sanitized(mut self) -> Self {
+        self.theme = self.theme.trim().to_ascii_lowercase();
+        if !matches!(self.theme.as_str(), "day" | "night" | "system") {
+            self.theme = "day".into();
+        }
+        self
+    }
 }
 
 /// Software update preferences (GitHub Releases).
@@ -410,9 +465,23 @@ pub fn save_webcam(webcam: &WebcamPrefs) -> std::io::Result<()> {
 }
 
 pub fn load() -> Prefs {
-    let mut prefs: Prefs = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let gui_stamp = FileStamp::of(path());
+    let disp_stamp = FileStamp::of(display_path());
+    {
+        let cache = PREFS_CACHE.lock().unwrap();
+        if let Some(c) = cache.as_ref() {
+            if c.gui == gui_stamp && c.display == disp_stamp {
+                return c.prefs.clone();
+            }
+        }
+    }
+    let mut prefs: Prefs =
+        std::fs::read_to_string(&gui_stamp.path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     prefs.window = prefs.window.sanitized();
+    prefs.appearance = prefs.appearance.sanitized();
     reload_shared(&mut prefs.display);
+    let mut cache = PREFS_CACHE.lock().unwrap();
+    *cache = Some(PrefsCache { gui: gui_stamp, display: disp_stamp, prefs: prefs.clone() });
     prefs
 }
 
@@ -443,11 +512,31 @@ pub fn save(prefs: &Prefs) -> std::io::Result<()> {
 
 /// Writes only `gui.json` without touching the shared `display.json`.
 pub fn save_gui(prefs: &Prefs) -> std::io::Result<()> {
-    write_atomic(&path(), serde_json::to_string_pretty(prefs).map_err(std::io::Error::other)?)
+    let p = path();
+    write_atomic(&p, serde_json::to_string_pretty(prefs).map_err(std::io::Error::other)?)?;
+    let mut cache = PREFS_CACHE.lock().unwrap();
+    if let Some(c) = cache.as_mut().filter(|c| c.gui.path == p) {
+        c.gui = FileStamp::of(p);
+        let display = c.prefs.display.clone();
+        c.prefs = prefs.clone();
+        c.prefs.display = display;
+    } else {
+        *cache = None;
+    }
+    Ok(())
 }
 
 pub fn save_shared(display: &DisplayPrefs) -> std::io::Result<()> {
-    write_atomic(&display_path(), serde_json::to_string_pretty(&display.shared()).map_err(std::io::Error::other)?)
+    let p = display_path();
+    write_atomic(&p, serde_json::to_string_pretty(&display.shared()).map_err(std::io::Error::other)?)?;
+    let mut cache = PREFS_CACHE.lock().unwrap();
+    if let Some(c) = cache.as_mut().filter(|c| c.display.path == p) {
+        c.display = FileStamp::of(p);
+        c.prefs.display = display.clone();
+    } else {
+        *cache = None;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -562,5 +651,19 @@ mod tests {
         let sanitized = WebcamPrefs::from_shared_value(&json!({"quality":"ultra","output":"bad","device":null}));
         assert_eq!(sanitized, WebcamPrefs::default());
         assert_eq!(sanitized.to_shared_json(), json!({"quality":"high","output":"auto","device":null}));
+    }
+
+    #[test]
+    fn appearance_prefs_defaults_and_sanitizes() {
+        let p: Prefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(p.appearance.theme, "day");
+        assert!(!p.appearance.sidebar_compact);
+
+        let night = AppearancePrefs { theme: "NIGHT".into(), sidebar_compact: true }.sanitized();
+        assert_eq!(night.theme, "night");
+        assert!(night.sidebar_compact);
+
+        let fallback = AppearancePrefs { theme: "sepia".into(), sidebar_compact: false }.sanitized();
+        assert_eq!(fallback.theme, "day");
     }
 }

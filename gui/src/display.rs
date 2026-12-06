@@ -799,6 +799,7 @@ pub struct DisplayPage {
     st: RefCell<State>,
     visible: Cell<bool>,
     polling: Cell<bool>,
+    poll_timer: RefCell<Option<glib::SourceId>>,
     checking: Cell<bool>,
     /// Widgets are being set from the preferences: ignore their change signals.
     syncing: Cell<bool>,
@@ -864,8 +865,8 @@ impl DisplayPage {
         let hints = adw::PreferencesGroup::builder().visible(false).build();
         let vkms_hint = hint_row("dialog-warning-symbolic", "Extend needs a virtual output");
         vkms_hint.set_subtitle(
-            "Run <b>sudo modprobe vkms</b> (adds Virtual-1), or plug in an HDMI dummy and choose it under Advanced. \
-             To load vkms at every boot: <b>echo vkms | sudo tee /etc/modules-load.d/vkms.conf</b>",
+            "Run <span weight=\"medium\">sudo modprobe vkms</span> (adds Virtual-1), or plug in an HDMI dummy and choose it under Advanced. \
+             To load vkms at every boot: <span weight=\"medium\">echo vkms | sudo tee /etc/modules-load.d/vkms.conf</span>",
         );
         vkms_hint.add_suffix(&copy_button("sudo modprobe vkms", toasts));
         let vkms_check = refresh_button("Check again");
@@ -875,7 +876,7 @@ impl DisplayPage {
         output_hint.add_suffix(&output_check);
         let osk_hint = hint_row("input-keyboard-symbolic", "No on-screen keyboard");
         osk_hint.set_subtitle(
-            "The keyboard button on the phone opens wvkbd on the shared screen. Install it, e.g. <b>yay -S wvkbd</b>",
+            "The keyboard button on the phone opens wvkbd on the shared screen. Install it, e.g. <span weight=\"medium\">yay -S wvkbd</span>",
         );
         osk_hint.add_suffix(&copy_button("yay -S wvkbd", toasts));
         for row in [&vkms_hint, &output_hint, &osk_hint] {
@@ -1011,9 +1012,10 @@ impl DisplayPage {
             advanced,
             output,
             exited,
-            st: RefCell::new(State { prefs: prefs::load(), osk_missing: osk_missing(), ..State::default() }),
+            st: RefCell::new(State { prefs: prefs::load(), osk_missing: false, ..State::default() }),
             visible: Cell::new(false),
             polling: Cell::new(false),
+            poll_timer: RefCell::default(),
             checking: Cell::new(false),
             syncing: Cell::new(false),
         });
@@ -1027,13 +1029,6 @@ impl DisplayPage {
                 page.on_exit(pid);
             }
         });
-        let weak = Rc::downgrade(&page);
-        glib::timeout_add_local(POLL, move || {
-            let Some(page) = weak.upgrade() else { return glib::ControlFlow::Break };
-            page.tick();
-            glib::ControlFlow::Continue
-        });
-        page.poll_now();
         (page, column.upcast())
     }
 
@@ -1188,6 +1183,32 @@ impl DisplayPage {
         }
     }
 
+    fn is_active(&self) -> bool {
+        let st = self.st.borrow();
+        st.pending.is_some() || !st.sessions.is_empty() || st.announce.is_some()
+    }
+
+    fn sync_poll(self: &Rc<Self>) {
+        if self.visible.get() || self.is_active() {
+            if self.poll_timer.borrow().is_some() {
+                return;
+            }
+            let weak = Rc::downgrade(self);
+            let id = glib::timeout_add_local(POLL, move || {
+                let Some(page) = weak.upgrade() else { return glib::ControlFlow::Break };
+                if !page.visible.get() && !page.is_active() {
+                    page.poll_timer.borrow_mut().take();
+                    return glib::ControlFlow::Break;
+                }
+                page.tick();
+                glib::ControlFlow::Continue
+            });
+            *self.poll_timer.borrow_mut() = Some(id);
+        } else if let Some(id) = self.poll_timer.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
     /// The page was shown or hidden.
     pub fn set_visible(self: &Rc<Self>, visible: bool) {
         self.visible.set(visible);
@@ -1200,6 +1221,7 @@ impl DisplayPage {
             self.run_checks();
             self.poll_now();
         }
+        self.sync_poll();
     }
 
     // ── Polling ─────────────────────────────────────────────────────────────
@@ -1219,7 +1241,7 @@ impl DisplayPage {
         }
     }
 
-    fn poll_now(self: &Rc<Self>) {
+    pub(crate) fn poll_now(self: &Rc<Self>) {
         if self.polling.replace(true) {
             return;
         }
@@ -1307,6 +1329,7 @@ impl DisplayPage {
         for t in toasts {
             self.toast(&t);
         }
+        self.sync_poll();
         if start_again {
             self.start();
         }
@@ -1519,6 +1542,7 @@ impl DisplayPage {
             Err(e) => self.toast(&e),
         }
         self.refresh();
+        self.sync_poll();
         self.poll_now();
     }
 
@@ -1537,6 +1561,7 @@ impl DisplayPage {
             st.pending = Some(if restart { Pending::Restarting { since, gone_at: None } } else { Pending::Stopping { since } });
         }
         self.refresh();
+        self.sync_poll();
         self.poll_now();
     }
 
