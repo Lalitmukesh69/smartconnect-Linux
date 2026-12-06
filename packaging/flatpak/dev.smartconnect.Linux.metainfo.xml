@@ -59,6 +59,17 @@
     <binary>smartconnectd</binary>
   </provides>
   <releases>
+    <release version="0.3.0" date="2026-12-06">
+      <description>
+        <p>
+          Smart Connect for Linux v0.3.0 introduces a Perplexity-inspired Light Mode and Dark Mode theme system,
+          an integrated Settings page with Expanded and Compact sidebar modes, full workspace performance
+          optimizations (ThinLTO/strip cutting release binary footprint by 35.6% and eliminating steady-state
+          daemon/helper idle wakeups), GTK4 and Noctalia webcam controls, and Flatpak, Fedora RPM/COPR, and
+          Arch/AUR packaging support.
+        </p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-11-23">
       <description>
         <p>
