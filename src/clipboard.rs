@@ -68,7 +68,7 @@ pub struct ClipImage {
     /// The file name the phone stores it under, e.g. `clipboard_123.png`.
     pub name: String,
     pub mime: String,
-    pub data: Vec<u8>,
+    pub data: Arc<[u8]>,
 }
 
 /// What a watcher saw on the Linux clipboard.
@@ -164,7 +164,12 @@ impl Session {
                 "storage": "",
             } }),
             None => {
-                let text: String = clip.text.chars().take(MAX_TEXT_CHARS).collect();
+                let text = if clip.text.len() <= MAX_TEXT_CHARS {
+                    clip.text.as_str()
+                } else {
+                    let end = clip.text.char_indices().nth(MAX_TEXT_CHARS).map_or(clip.text.len(), |(i, _)| i);
+                    &clip.text[..end]
+                };
                 json!({ "msgId": CLIP_UPDATE_NOTIFY, "data": { "clipId": clip.id, "text": text } })
             }
         })
@@ -269,7 +274,7 @@ impl LocalClipboard {
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let name = format!("clipboard_{id}.{}", image_ext(&mime));
-        let image = Arc::new(ClipImage { name, mime, data });
+        let image = Arc::new(ClipImage { name, mime, data: data.into() });
         *self.current_image.lock().unwrap() = Some((id, image.clone()));
         info!(clip_id = id, bytes = image.data.len(), mime = %image.mime, "clipboard: Linux → phone (image)");
         let _ = self.changes.send(LocalClip { id, text: String::new(), image: Some(image) });
@@ -317,13 +322,23 @@ impl LocalClipboard {
         let _ = self.changes.send(clip); // no session connected = nothing to do
     }
 
-    /// Follows the Wayland clipboard with `wl-paste --watch`, which runs the helper on every
-    /// selection change with the content on stdin. The helper frames each event as
-    /// `<CLIPBOARD_STATE>\n<text>\0` on our pipe. Password-manager entries arrive with state
-    /// `sensitive` and are never forwarded.
-    /// When the compositor refuses watch mode (no data-control, e.g. GNOME), it falls back to
-    /// `watch_x11`.
+    /// Follows the Wayland clipboard natively via `ext_data_control_v1` /
+    /// `zwlr_data_control_v1` (zero persistent subprocesses or per-copy shell forks), falling
+    /// back to `wl-paste --watch` if needed or to `watch_x11` when the compositor has no
+    /// data-control protocol (e.g. GNOME).
     pub async fn watch(self: Arc<Self>) -> Result<()> {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            match self.clone().watch_native_wayland().await {
+                Ok(()) => return Ok(()),
+                Err(e) if format!("{e:#}").contains("data-control") => {
+                    info!("clipboard: the compositor has no data-control protocol; following the clipboard through Xwayland");
+                    return self.watch_x11().await;
+                }
+                Err(e) => {
+                    warn!("clipboard: native Wayland data-control watcher stopped ({e:#}); falling back to wl-paste");
+                }
+            }
+        }
         let images = tokio::spawn(self.clone().watch_wayland_images());
         let result = match self.clone().watch_wayland().await {
             Err(e) if format!("{e:#}").contains("data-control") => {
@@ -335,6 +350,21 @@ impl LocalClipboard {
         };
         images.abort();
         result
+    }
+
+    async fn watch_native_wayland(self: Arc<Self>) -> Result<()> {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Seen>();
+        let thread = std::thread::Builder::new()
+            .name("clipboard-wayland".into())
+            .spawn(move || wayland_dc::watch(&tx))
+            .context("starting the Wayland clipboard thread")?;
+        while let Some(seen) = rx.recv().await {
+            self.seen(seen);
+        }
+        match thread.join() {
+            Ok(r) => r,
+            Err(_) => anyhow::bail!("the Wayland clipboard thread panicked"),
+        }
     }
 
     /// Follows image copies on Wayland: on every selection change, list the offered types, and if
@@ -423,6 +453,293 @@ impl LocalClipboard {
             Ok(r) => r.context("X11 clipboard (is Xwayland available? DISPLAY must be set)"),
             Err(_) => anyhow::bail!("the X11 clipboard thread panicked"),
         }
+    }
+}
+
+mod wayland_dc {
+    use std::io::Read;
+    use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    use anyhow::{Context, Result, bail};
+    use tracing::debug;
+    use wayland_client::globals::{GlobalListContents, registry_queue_init};
+    use wayland_client::protocol::{wl_registry, wl_seat};
+    use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, event_created_child};
+    use wayland_protocols::ext::data_control::v1::client::{
+        ext_data_control_device_v1::{self, ExtDataControlDeviceV1},
+        ext_data_control_manager_v1::ExtDataControlManagerV1,
+        ext_data_control_offer_v1::{self, ExtDataControlOfferV1},
+    };
+    use wayland_protocols_wlr::data_control::v1::client::{
+        zwlr_data_control_device_v1::{self, ZwlrDataControlDeviceV1},
+        zwlr_data_control_manager_v1::ZwlrDataControlManagerV1,
+        zwlr_data_control_offer_v1::{self, ZwlrDataControlOfferV1},
+    };
+
+    use super::{IMAGE_TYPES, MAX_IMAGE_BYTES, Seen};
+
+    const MAX_TEXT_BYTES: usize = 4 << 20;
+    const TEXT_MIMES: [&str; 4] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING"];
+
+    enum ActiveOffer {
+        Wlr(ZwlrDataControlOfferV1),
+        Ext(ExtDataControlOfferV1),
+    }
+
+    impl ActiveOffer {
+        fn receive(&self, mime: String, fd: std::os::fd::BorrowedFd<'_>) {
+            match self {
+                Self::Wlr(o) => o.receive(mime, fd),
+                Self::Ext(o) => o.receive(mime, fd),
+            }
+        }
+
+        fn destroy(&self) {
+            match self {
+                Self::Wlr(o) => o.destroy(),
+                Self::Ext(o) => o.destroy(),
+            }
+        }
+
+        fn mimes(&self) -> Vec<String> {
+            let m = match self {
+                Self::Wlr(o) => o.data::<Mutex<Vec<String>>>(),
+                Self::Ext(o) => o.data::<Mutex<Vec<String>>>(),
+            };
+            m.map(|v| v.lock().unwrap().clone()).unwrap_or_default()
+        }
+    }
+
+    enum ChosenMime {
+        Text(&'static str),
+        Image(&'static str),
+    }
+
+    fn choose_mime(mimes: &[String]) -> Option<ChosenMime> {
+        if mimes.iter().any(|m| m == "x-kde-passwordManagerHint") {
+            debug!("clipboard: skipping a sensitive (password manager) copy");
+            return None;
+        }
+        for &cand in &TEXT_MIMES {
+            if mimes.iter().any(|m| m == cand) {
+                return Some(ChosenMime::Text(cand));
+            }
+        }
+        if mimes.iter().any(|m| m.starts_with("text/") || m == "UTF8_STRING" || m == "STRING") {
+            return None;
+        }
+        IMAGE_TYPES
+            .iter()
+            .find(|&&img| mimes.iter().any(|m| m == img))
+            .map(|&img| ChosenMime::Image(img))
+    }
+
+    fn pipe_fds() -> std::io::Result<(OwnedFd, OwnedFd)> {
+        let mut fds = [0 as libc::c_int; 2];
+        // SAFETY: pipe2 fills two valid file descriptors with O_CLOEXEC.
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: ownership of both fresh descriptors is transferred into OwnedFd.
+        Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+    }
+
+    fn read_pipe_bounded(fd: OwnedFd, max: usize) -> Option<Vec<u8>> {
+        let mut file = std::fs::File::from(fd);
+        let raw = file.as_raw_fd();
+        let fl = unsafe { libc::fcntl(raw, libc::F_GETFL) };
+        if fl >= 0 {
+            unsafe { libc::fcntl(raw, libc::F_SETFL, fl | libc::O_NONBLOCK) };
+        }
+        let mut out = Vec::new();
+        let mut chunk = [0u8; 64 * 1024];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match file.read(&mut chunk) {
+                Ok(0) => return Some(out),
+                Ok(n) => {
+                    if out.len() + n > max {
+                        return None;
+                    }
+                    out.extend_from_slice(&chunk[..n]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    let rem = deadline.saturating_duration_since(Instant::now());
+                    if rem.is_zero() {
+                        return None;
+                    }
+                    let mut pfd = libc::pollfd { fd: raw, events: libc::POLLIN, revents: 0 };
+                    let ms = rem.as_millis().min(5000) as libc::c_int;
+                    let r = unsafe { libc::poll(&mut pfd, 1, ms) };
+                    if r <= 0 {
+                        return None;
+                    }
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    struct State {
+        tx: tokio::sync::mpsc::UnboundedSender<Seen>,
+        current: Option<ActiveOffer>,
+        finished: bool,
+        conn: Option<Connection>,
+    }
+
+    impl State {
+        fn on_selection(&mut self, offer: Option<ActiveOffer>) {
+            if let Some(prev) = self.current.take() {
+                prev.destroy();
+            }
+            let Some(offer) = offer else { return };
+            let mimes = offer.mimes();
+            let chosen = choose_mime(&mimes);
+            if let Some(kind) = chosen {
+                let (mime, max, is_image) = match kind {
+                    ChosenMime::Text(m) => (m, MAX_TEXT_BYTES, false),
+                    ChosenMime::Image(m) => (m, MAX_IMAGE_BYTES, true),
+                };
+                if let Ok((rd, wr)) = pipe_fds() {
+                    offer.receive(mime.to_owned(), wr.as_fd());
+                    drop(wr);
+                    if let Some(conn) = &self.conn {
+                        let _ = conn.flush();
+                    }
+                    let tx = self.tx.clone();
+                    std::thread::Builder::new().name("clip-wl-read".into()).spawn(move || {
+                        let Some(bytes) = read_pipe_bounded(rd, max) else { return };
+                        let seen = if is_image {
+                            Seen::Image { mime: mime.to_owned(), data: bytes }
+                        } else {
+                            let Ok(text) = String::from_utf8(bytes) else { return };
+                            if text.is_empty() {
+                                return;
+                            }
+                            Seen::Text(text)
+                        };
+                        let _ = tx.send(seen);
+                    }).ok();
+                }
+            }
+            self.current = Some(offer);
+        }
+    }
+
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+        fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+    }
+
+    impl Dispatch<wl_seat::WlSeat, ()> for State {
+        fn event(_: &mut Self, _: &wl_seat::WlSeat, _: wl_seat::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    }
+
+    impl Dispatch<ZwlrDataControlManagerV1, ()> for State {
+        fn event(_: &mut Self, _: &ZwlrDataControlManagerV1, _: <ZwlrDataControlManagerV1 as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    }
+
+    impl Dispatch<ExtDataControlManagerV1, ()> for State {
+        fn event(_: &mut Self, _: &ExtDataControlManagerV1, _: <ExtDataControlManagerV1 as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    }
+
+    impl Dispatch<ZwlrDataControlOfferV1, Mutex<Vec<String>>> for State {
+        fn event(_: &mut Self, _: &ZwlrDataControlOfferV1, ev: zwlr_data_control_offer_v1::Event, mimes: &Mutex<Vec<String>>, _: &Connection, _: &QueueHandle<Self>) {
+            if let zwlr_data_control_offer_v1::Event::Offer { mime_type } = ev {
+                mimes.lock().unwrap().push(mime_type);
+            }
+        }
+    }
+
+    impl Dispatch<ExtDataControlOfferV1, Mutex<Vec<String>>> for State {
+        fn event(_: &mut Self, _: &ExtDataControlOfferV1, ev: ext_data_control_offer_v1::Event, mimes: &Mutex<Vec<String>>, _: &Connection, _: &QueueHandle<Self>) {
+            if let ext_data_control_offer_v1::Event::Offer { mime_type } = ev {
+                mimes.lock().unwrap().push(mime_type);
+            }
+        }
+    }
+
+    impl Dispatch<ZwlrDataControlDeviceV1, ()> for State {
+        fn event(state: &mut Self, _: &ZwlrDataControlDeviceV1, ev: zwlr_data_control_device_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            match ev {
+                zwlr_data_control_device_v1::Event::DataOffer { .. } => {}
+                zwlr_data_control_device_v1::Event::Selection { id } => {
+                    state.on_selection(id.map(ActiveOffer::Wlr));
+                }
+                zwlr_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => offer.destroy(),
+                zwlr_data_control_device_v1::Event::PrimarySelection { id: None } => {}
+                zwlr_data_control_device_v1::Event::Finished => state.finished = true,
+                _ => {}
+            }
+        }
+
+        event_created_child!(State, ZwlrDataControlDeviceV1, [
+            zwlr_data_control_device_v1::EVT_DATA_OFFER_OPCODE => (ZwlrDataControlOfferV1, Mutex::new(Vec::new())),
+        ]);
+    }
+
+    impl Dispatch<ExtDataControlDeviceV1, ()> for State {
+        fn event(state: &mut Self, _: &ExtDataControlDeviceV1, ev: ext_data_control_device_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            match ev {
+                ext_data_control_device_v1::Event::DataOffer { .. } => {}
+                ext_data_control_device_v1::Event::Selection { id } => {
+                    state.on_selection(id.map(ActiveOffer::Ext));
+                }
+                ext_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => offer.destroy(),
+                ext_data_control_device_v1::Event::PrimarySelection { id: None } => {}
+                ext_data_control_device_v1::Event::Finished => state.finished = true,
+                _ => {}
+            }
+        }
+
+        event_created_child!(State, ExtDataControlDeviceV1, [
+            ext_data_control_device_v1::EVT_DATA_OFFER_OPCODE => (ExtDataControlOfferV1, Mutex::new(Vec::new())),
+        ]);
+    }
+
+    pub fn watch(tx: &tokio::sync::mpsc::UnboundedSender<Seen>) -> Result<()> {
+        let conn = Connection::connect_to_env().context("connecting to Wayland display")?;
+        let (globals, mut queue) = registry_queue_init::<State>(&conn).context("reading Wayland globals")?;
+        let qh = queue.handle();
+        let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=9, ()).context("no wl_seat global")?;
+
+        let _ext_dev;
+        let _wlr_dev;
+        if let Ok(mgr) = globals.bind::<ExtDataControlManagerV1, _, _>(&qh, 1..=1, ()) {
+            _ext_dev = Some(mgr.get_data_device(&seat, &qh, ()));
+            _wlr_dev = None;
+        } else if let Ok(mgr) = globals.bind::<ZwlrDataControlManagerV1, _, _>(&qh, 1..=2, ()) {
+            _ext_dev = None;
+            _wlr_dev = Some(mgr.get_data_device(&seat, &qh, ()));
+        } else {
+            bail!("compositor doesn't support ext/wlr data-control protocol");
+        }
+
+        let mut state = State { tx: tx.clone(), current: None, finished: false, conn: Some(conn.clone()) };
+        queue.roundtrip(&mut state).context("binding data-control device")?;
+
+        let fd = conn.backend().poll_fd().as_raw_fd();
+        while !state.finished && !state.tx.is_closed() {
+            queue.dispatch_pending(&mut state)?;
+            queue.flush()?;
+            if let Some(guard) = queue.prepare_read() {
+                let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+                let r = unsafe { libc::poll(&mut pfd, 1, -1) };
+                if r > 0 && (pfd.revents & libc::POLLIN != 0) {
+                    let _ = guard.read();
+                } else {
+                    drop(guard);
+                    if r < 0 {
+                        let e = std::io::Error::last_os_error();
+                        if e.kind() != std::io::ErrorKind::Interrupted {
+                            return Err(e.into());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
