@@ -1,18 +1,14 @@
-//! Command Palette (`Ctrl+K`), Endpoint Telemetry, and GitHub-backed About Developer modal dialogs.
+//! Inline Command Palette (`Ctrl+K`), Endpoint Telemetry, and static About Developer modal dialogs.
 
-use std::cell::RefCell;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use serde::{Deserialize, Serialize};
 
 use crate::apps::App;
 use crate::components::{
-    empty_state, ghost_button, notice_banner, secondary_button, skeleton, status_dot,
-    ConnectionState, DialogPrimitive, DialogSize,
+    hairline, secondary_button, DialogPrimitive, DialogSize,
 };
 use crate::theme::{IconKind, ModernIcon};
 use crate::tokens::*;
@@ -69,212 +65,417 @@ pub fn build_app_commands(apps: &[App]) -> Vec<CommandEntry> {
         .collect()
 }
 
-/// Presents the Apple Pro Spotlight (`Ctrl+K`) dialog.
-pub fn present_command_palette(
-    parent: &impl IsA<gtk::Widget>,
-    entries: Vec<CommandEntry>,
-    on_run: impl Fn(&str) + 'static,
-) {
-    let dialog = adw::Dialog::builder()
-        .content_width(540)
-        .content_height(360)
-        .can_close(true)
-        .css_classes(["sc-dialog"])
-        .build();
+/// Inline Command Palette rendered directly below the top header search input via `gtk::Overlay`.
+pub struct InlineCommandPalette {
+    window: adw::ApplicationWindow,
+    container: gtk::Box,
+    entry: gtk::Entry,
+    kbd_chip: gtk::Label,
+    clear_btn: gtk::Button,
+    dropdown: gtk::Box,
+    entries: RefCell<Vec<CommandEntry>>,
+    shown_ids: RefCell<Vec<String>>,
+    list: gtk::ListBox,
+    scroller: gtk::ScrolledWindow,
+    empty_label: gtk::Label,
+    build_entries: Box<dyn Fn() -> Vec<CommandEntry>>,
+    on_run: Box<dyn Fn(&str)>,
+    ignore_changes: Cell<bool>,
+}
 
-    let search_icon = ModernIcon::new(IconKind::Search, 16);
-    search_icon.add_css_class("sc-secondary");
-    let entry = gtk::Entry::builder()
-        .hexpand(true)
-        .placeholder_text("Type a command, switch views, or launch a phone app…")
-        .has_frame(false)
-        .css_classes(["sc-palette-search-entry"])
-        .build();
-    let esc_btn = gtk::Button::builder()
-        .label("ESC")
-        .css_classes(["sc-kbd"])
-        .valign(gtk::Align::Center)
-        .tooltip_text("Close command palette (Esc)")
-        .build();
-    let header_bar = gtk::Box::builder()
-        .spacing(8)
-        .valign(gtk::Align::Center)
-        .css_classes(["sc-search-pill-container"])
-        .build();
-    header_bar.append(search_icon.widget());
-    header_bar.append(&entry);
-    header_bar.append(&esc_btn);
+impl InlineCommandPalette {
+    pub fn attach(
+        window: &adw::ApplicationWindow,
+        overlay: &gtk::Overlay,
+        container: &gtk::Box,
+        entry: &gtk::Entry,
+        kbd_chip: &gtk::Label,
+        clear_btn: &gtk::Button,
+        build_entries: impl Fn() -> Vec<CommandEntry> + 'static,
+        on_run: impl Fn(&str) + 'static,
+    ) -> Rc<Self> {
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::Single)
+            .css_classes(["sc-cmd-list"])
+            .activate_on_single_click(true)
+            .can_focus(false)
+            .focusable(false)
+            .build();
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .max_content_height(340)
+            .propagate_natural_height(true)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(6)
+            .margin_end(6)
+            .can_focus(false)
+            .focusable(false)
+            .child(&list)
+            .build();
+        let empty_label = gtk::Label::builder()
+            .label("No matching commands or phone apps.")
+            .css_classes(["sc-muted"])
+            .margin_top(20)
+            .margin_bottom(20)
+            .valign(gtk::Align::Center)
+            .halign(gtk::Align::Center)
+            .visible(false)
+            .build();
 
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::Single)
-        .css_classes(["sc-cmd-list"])
-        .activate_on_single_click(true)
-        .margin_top(2)
-        .margin_bottom(8)
-        .margin_start(10)
-        .margin_end(10)
-        .build();
-    let scroller = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .child(&list)
-        .build();
-    let empty_label = gtk::Label::builder()
-        .label("No matching commands or phone apps.")
-        .css_classes(["sc-muted"])
-        .vexpand(true)
-        .valign(gtk::Align::Center)
-        .halign(gtk::Align::Center)
-        .visible(false)
-        .build();
+        let dropdown = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .css_classes(["sc-command-dropdown"])
+            .can_focus(false)
+            .focusable(false)
+            .visible(false)
+            .build();
+        dropdown.append(&hairline());
+        dropdown.append(&scroller);
+        dropdown.append(&empty_label);
+        overlay.add_overlay(&dropdown);
 
-    let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
-    body.append(&header_bar);
-    body.append(&scroller);
-    body.append(&empty_label);
-    dialog.set_child(Some(&body));
-
-    let entries = Rc::new(entries);
-    let shown_ids: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
-    let on_run = Rc::new(on_run);
-
-    let populate = {
-        let entries = entries.clone();
-        let shown_ids = shown_ids.clone();
-        let list = list.clone();
-        let scroller = scroller.clone();
-        let empty_label = empty_label.clone();
-        move |query: &str| {
-            while let Some(child) = list.first_child() {
-                list.remove(&child);
-            }
-            let filtered = filter_commands(&entries, query, 12);
-            let mut ids = Vec::with_capacity(filtered.len());
-            for item in &filtered {
-                ids.push(item.id.clone());
-                let title = gtk::Label::builder()
-                    .label(&item.title)
-                    .xalign(0.0)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .css_classes(["sc-cmd-title"])
-                    .build();
-                let cat = gtk::Label::builder()
-                    .label(&item.category)
-                    .xalign(0.0)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .css_classes(["caption", "sc-muted"])
-                    .build();
-                let left = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Vertical)
-                    .spacing(2)
-                    .hexpand(true)
-                    .valign(gtk::Align::Center)
-                    .build();
-                left.append(&title);
-                left.append(&cat);
-
-                let row_box = gtk::Box::builder()
-                    .spacing(12)
-                    .css_classes(["sc-cmd-row"])
-                    .valign(gtk::Align::Center)
-                    .build();
-                row_box.append(&left);
-                if !item.shortcut.is_empty() {
-                    row_box.append(&gtk::Label::builder().label(&item.shortcut).css_classes(["sc-kbd"]).valign(gtk::Align::Center).build());
+        {
+            let d_w = dropdown.downgrade();
+            let c_w = container.downgrade();
+            overlay.connect_get_child_position(move |ov, widget| {
+                let (Some(d), Some(c)) = (d_w.upgrade(), c_w.upgrade()) else {
+                    return None;
+                };
+                if widget != d.upcast_ref::<gtk::Widget>() {
+                    return None;
                 }
-                let row = gtk::ListBoxRow::builder().child(&row_box).css_classes(["sc-cmd-list-row"]).build();
-                list.append(&row);
-            }
-            *shown_ids.borrow_mut() = ids;
-            let has_items = !filtered.is_empty();
-            scroller.set_visible(has_items);
-            empty_label.set_visible(!has_items);
-            if let Some(first) = list.row_at_index(0) {
-                list.select_row(Some(&first));
-            }
+                let qb = c.compute_bounds(ov)?;
+                let w = qb.width().round() as i32;
+                let top = (qb.y() + qb.height() - 1.0).round() as i32;
+                let (_, nat_h, _, _) = d.measure(gtk::Orientation::Vertical, w);
+                let max_h = (ov.height() - top - 12).max(120);
+                Some(gdk::Rectangle::new(qb.x().round() as i32, top, w, nat_h.min(max_h)))
+            });
         }
-    };
 
-    populate("");
-
-    {
-        let populate = populate.clone();
-        entry.connect_changed(move |e| {
-            populate(&e.text());
+        let palette = Rc::new(Self {
+            window: window.clone(),
+            container: container.clone(),
+            entry: entry.clone(),
+            kbd_chip: kbd_chip.clone(),
+            clear_btn: clear_btn.clone(),
+            dropdown,
+            entries: RefCell::new(Vec::new()),
+            shown_ids: RefCell::new(Vec::new()),
+            list,
+            scroller,
+            empty_label,
+            build_entries: Box::new(build_entries),
+            on_run: Box::new(on_run),
+            ignore_changes: Cell::new(false),
         });
+
+        palette.connect_signals();
+        palette
     }
 
-    {
-        let dlg = dialog.downgrade();
-        esc_btn.connect_clicked(move |_| {
-            if let Some(d) = dlg.upgrade() {
-                d.close();
-            }
-        });
+    pub fn is_open(&self) -> bool {
+        self.dropdown.is_visible()
     }
 
-    let activate_idx = {
-        let shown_ids = shown_ids.clone();
-        let on_run = on_run.clone();
-        let dlg = dialog.downgrade();
-        Rc::new(move |idx: usize| {
-            let cmd_id = shown_ids.borrow().get(idx).cloned();
-            if let Some(d) = dlg.upgrade() {
-                d.close();
-            }
-            if let Some(id) = cmd_id {
-                on_run(&id);
-            }
-        })
-    };
-
-    {
-        let activate_idx = activate_idx.clone();
-        list.connect_row_activated(move |_, row| {
-            if let Ok(idx) = usize::try_from(row.index()) {
-                activate_idx(idx);
-            }
-        });
+    pub fn focus_and_open(&self) {
+        self.open_with_refresh(true);
+        self.entry.grab_focus();
+        self.entry.select_region(0, -1);
     }
 
-    {
-        let activate_idx = activate_idx.clone();
-        let list = list.clone();
-        entry.connect_activate(move |_| {
-            let idx = list.selected_row().and_then(|r| usize::try_from(r.index()).ok()).unwrap_or(0);
-            activate_idx(idx);
-        });
+    pub fn close(&self, clear_query: bool) {
+        if clear_query && !self.entry.text().is_empty() {
+            self.ignore_changes.set(true);
+            self.entry.set_text("");
+            self.ignore_changes.set(false);
+        }
+        self.sync_right_controls();
+        self.container.remove_css_class("search-open");
+        if self.dropdown.is_visible() {
+            self.dropdown.set_visible(false);
+        }
+        if self.entry.has_focus() {
+            gtk::prelude::RootExt::set_focus(&self.window, None::<&gtk::Widget>);
+        }
     }
 
-    // Arrow key navigation directly from the search entry.
-    let key_ctl = gtk::EventControllerKey::new();
-    {
-        let list = list.clone();
-        let shown_ids = shown_ids.clone();
-        key_ctl.connect_key_pressed(move |_, key, _, _| {
-            let len = shown_ids.borrow().len() as i32;
-            if len <= 0 {
-                return glib::Propagation::Proceed;
+    fn sync_right_controls(&self) {
+        let empty = self.entry.text().is_empty();
+        self.kbd_chip.set_visible(empty);
+        self.clear_btn.set_visible(!empty);
+    }
+
+    fn show_dropdown(&self) {
+        self.container.add_css_class("search-open");
+        if !self.dropdown.is_visible() {
+            self.dropdown.set_visible(true);
+        }
+        self.dropdown.queue_resize();
+    }
+
+    fn open_with_refresh(&self, force_refresh: bool) {
+        if force_refresh || !self.dropdown.is_visible() {
+            *self.entries.borrow_mut() = (self.build_entries)();
+            self.populate(&self.entry.text());
+        }
+        self.show_dropdown();
+    }
+
+    fn populate(&self, query: &str) {
+        while let Some(child) = self.list.first_child() {
+            self.list.remove(&child);
+        }
+        let entries = self.entries.borrow();
+        let filtered = filter_commands(&entries, query, 10);
+        let mut ids = Vec::with_capacity(filtered.len());
+        for item in &filtered {
+            ids.push(item.id.clone());
+            let title = gtk::Label::builder()
+                .label(&item.title)
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(["sc-cmd-title"])
+                .build();
+            let cat = gtk::Label::builder()
+                .label(&item.category)
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(["caption", "sc-muted"])
+                .build();
+            let left = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(2)
+                .hexpand(true)
+                .valign(gtk::Align::Center)
+                .build();
+            left.append(&title);
+            left.append(&cat);
+
+            let row_box = gtk::Box::builder()
+                .spacing(12)
+                .css_classes(["sc-cmd-row"])
+                .valign(gtk::Align::Center)
+                .build();
+            row_box.append(&left);
+            if !item.shortcut.is_empty() {
+                row_box.append(
+                    &gtk::Label::builder()
+                        .label(&item.shortcut)
+                        .css_classes(["sc-kbd"])
+                        .valign(gtk::Align::Center)
+                        .build(),
+                );
             }
-            let cur = list.selected_row().map_or(0, |r| r.index());
-            let next = match key {
-                gdk::Key::Down => Some((cur + 1).min(len - 1)),
-                gdk::Key::Up => Some((cur - 1).max(0)),
-                _ => None,
-            };
-            if let Some(idx) = next {
-                if let Some(row) = list.row_at_index(idx) {
-                    list.select_row(Some(&row));
+            let row = gtk::ListBoxRow::builder()
+                .child(&row_box)
+                .css_classes(["sc-cmd-list-row"])
+                .can_focus(false)
+                .focusable(false)
+                .build();
+            self.list.append(&row);
+        }
+        *self.shown_ids.borrow_mut() = ids;
+        let has_items = !filtered.is_empty();
+        self.scroller.set_visible(has_items);
+        self.empty_label.set_visible(!has_items);
+        if let Some(first) = self.list.row_at_index(0) {
+            self.list.select_row(Some(&first));
+            self.scroll_row_into_view(&first);
+        }
+    }
+
+    fn scroll_row_into_view(&self, row: &gtk::ListBoxRow) {
+        let Some(bounds) = row.compute_bounds(&self.list) else { return };
+        let vadj = self.scroller.vadjustment();
+        let top = f64::from(bounds.y());
+        let bottom = top + f64::from(bounds.height());
+        let cur = vadj.value();
+        let page = vadj.page_size();
+        if page <= 0.0 {
+            return;
+        }
+        if top < cur {
+            vadj.set_value(top);
+        } else if bottom > cur + page {
+            vadj.set_value((bottom - page).max(0.0));
+        }
+    }
+
+    fn activate_index(&self, idx: usize) {
+        let cmd_id = self.shown_ids.borrow().get(idx).cloned();
+        self.close(true);
+        if let Some(id) = cmd_id {
+            (self.on_run)(&id);
+        }
+    }
+
+    fn connect_signals(self: &Rc<Self>) {
+        // Click anywhere in the header search bar (icon, padding, or input) opens dropdown in place.
+        let click = gtk::GestureClick::builder()
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        {
+            let weak = Rc::downgrade(self);
+            click.connect_pressed(move |_, _, x, y| {
+                let Some(p) = weak.upgrade() else { return };
+                if p.clear_btn.is_visible() {
+                    if let Some(bounds) = p.clear_btn.compute_bounds(&p.container) {
+                        if bounds.contains_point(&gtk::graphene::Point::new(x as f32, y as f32)) {
+                            return;
+                        }
+                    }
                 }
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
-    }
-    entry.add_controller(key_ctl);
+                p.entry.grab_focus();
+                p.open_with_refresh(false);
+            });
+        }
+        self.container.add_controller(click);
 
-    dialog.present(Some(parent));
-    entry.grab_focus();
+        // Clear button clears the query while staying focused inside the top search bar.
+        {
+            let weak = Rc::downgrade(self);
+            self.clear_btn.connect_clicked(move |_| {
+                let Some(p) = weak.upgrade() else { return };
+                p.ignore_changes.set(true);
+                p.entry.set_text("");
+                p.ignore_changes.set(false);
+                p.sync_right_controls();
+                p.entry.grab_focus();
+                p.open_with_refresh(true);
+            });
+        }
+
+        // Typing filters live and pops open dropdown beneath the top search bar.
+        {
+            let weak = Rc::downgrade(self);
+            self.entry.connect_changed(move |e| {
+                let Some(p) = weak.upgrade() else { return };
+                p.sync_right_controls();
+                if p.ignore_changes.get() {
+                    return;
+                }
+                if !p.dropdown.is_visible() {
+                    *p.entries.borrow_mut() = (p.build_entries)();
+                }
+                p.populate(&e.text());
+                p.show_dropdown();
+            });
+        }
+
+        // Single click inside popover executes immediately without shifting focus away first.
+        {
+            let weak = Rc::downgrade(self);
+            self.list.connect_row_activated(move |_, row| {
+                let Some(p) = weak.upgrade() else { return };
+                if let Ok(idx) = usize::try_from(row.index()) {
+                    p.activate_index(idx);
+                }
+            });
+        }
+
+        // Enter key executes highlighted command.
+        {
+            let weak = Rc::downgrade(self);
+            self.entry.connect_activate(move |_| {
+                let Some(p) = weak.upgrade() else { return };
+                let idx = p.list.selected_row().and_then(|r| usize::try_from(r.index()).ok()).unwrap_or(0);
+                p.activate_index(idx);
+            });
+        }
+
+        // Up/Down/Escape directly from the inline entry.
+        let key_ctl = gtk::EventControllerKey::new();
+        {
+            let weak = Rc::downgrade(self);
+            key_ctl.connect_key_pressed(move |_, key, _, _| {
+                let Some(p) = weak.upgrade() else { return glib::Propagation::Proceed };
+                if key == gdk::Key::Escape {
+                    p.close(true);
+                    return glib::Propagation::Stop;
+                }
+                if !p.dropdown.is_visible() {
+                    return glib::Propagation::Proceed;
+                }
+                let len = p.shown_ids.borrow().len() as i32;
+                if len <= 0 {
+                    return glib::Propagation::Proceed;
+                }
+                let cur = p.list.selected_row().map_or(0, |r| r.index());
+                let next = match key {
+                    gdk::Key::Down => Some((cur + 1).min(len - 1)),
+                    gdk::Key::Up => Some((cur - 1).max(0)),
+                    _ => None,
+                };
+                if let Some(idx) = next {
+                    if let Some(row) = p.list.row_at_index(idx) {
+                        p.list.select_row(Some(&row));
+                        p.scroll_row_into_view(&row);
+                    }
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        self.entry.add_controller(key_ctl);
+
+        // Clicking anywhere outside the search bar & dropdown closes cleanly.
+        let outside_click = gtk::GestureClick::builder()
+            .button(0)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        {
+            let weak = Rc::downgrade(self);
+            outside_click.connect_pressed(move |_, _, x, y| {
+                let Some(p) = weak.upgrade() else { return };
+                if !p.is_open() && !p.entry.has_focus() {
+                    return;
+                }
+                let pt = gtk::graphene::Point::new(x as f32, y as f32);
+                if p.container.compute_bounds(&p.window).is_some_and(|b| b.contains_point(&pt)) {
+                    return;
+                }
+                if p.dropdown.is_visible() && p.dropdown.compute_bounds(&p.window).is_some_and(|b| b.contains_point(&pt)) {
+                    return;
+                }
+                p.close(false);
+            });
+        }
+        self.window.add_controller(outside_click);
+
+        // Alt-tabbing or deactivating the window dismisses the dropdown.
+        {
+            let weak = Rc::downgrade(self);
+            self.window.connect_is_active_notify(move |win| {
+                if !win.is_active() {
+                    if let Some(p) = weak.upgrade() {
+                        if p.is_open() {
+                            p.close(false);
+                        }
+                    }
+                }
+            });
+        }
+
+        // Tabbing focus away from the search bar closes the dropdown.
+        {
+            let weak = Rc::downgrade(self);
+            self.window.connect_focus_widget_notify(move |win| {
+                let Some(p) = weak.upgrade() else { return };
+                if !p.is_open() {
+                    return;
+                }
+                let still_in_search = gtk::prelude::GtkWindowExt::focus(win).is_some_and(|w| {
+                    w == p.entry || w.is_ancestor(&p.container) || w.is_ancestor(&p.dropdown)
+                });
+                if !still_in_search {
+                    p.close(false);
+                }
+            });
+        }
+    }
 }
 
 /// Presents a compact, truthful Endpoint Telemetry modal.
@@ -289,7 +490,7 @@ pub fn present_telemetry_dialog(parent: &impl IsA<gtk::Widget>, rows: &[(&str, S
     let title_ic = ModernIcon::new(IconKind::Smartphone, 18);
     title_row.append(title_ic.widget());
     title_row.append(&gtk::Label::builder().label("Endpoint Telemetry").xalign(0.0).hexpand(true).css_classes(["heading"]).build());
-    let close_ic = ModernIcon::new(IconKind::Close, 14);
+    let close_ic = ModernIcon::new(IconKind::Close, 16);
     let close_btn = gtk::Button::builder()
         .child(close_ic.widget())
         .css_classes(["sc-btn-ghost"])
@@ -306,7 +507,7 @@ pub fn present_telemetry_dialog(parent: &impl IsA<gtk::Widget>, rows: &[(&str, S
             table.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         }
         let k_lbl = gtk::Label::builder()
-            .label(&key.to_uppercase())
+            .label(*key)
             .xalign(0.0)
             .css_classes(["sc-overline"])
             .build();
@@ -366,46 +567,34 @@ pub fn present_telemetry_dialog(parent: &impl IsA<gtk::Widget>, rows: &[(&str, S
 }
 
 const GITHUB_LOGIN: &str = "Lalitmukesh69";
+const DEVELOPER_AVATAR_BYTES: &[u8] = include_bytes!("../assets/developer-avatar.jpg");
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DeveloperRepo {
-    pub name: String,
-    pub html_url: String,
-    pub description: Option<String>,
-    pub language: Option<String>,
-    pub stargazers_count: u64,
+thread_local! {
+    static CACHED_DEVELOPER_AVATAR: RefCell<Option<gdk::Texture>> = const { RefCell::new(None) };
 }
 
-impl Default for DeveloperRepo {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            html_url: String::new(),
-            description: None,
-            language: None,
-            stargazers_count: 0,
+fn developer_avatar_texture() -> Option<gdk::Texture> {
+    CACHED_DEVELOPER_AVATAR.with(|cell| {
+        if let Some(tex) = cell.borrow().as_ref() {
+            return Some(tex.clone());
         }
-    }
+        let bytes = glib::Bytes::from_static(DEVELOPER_AVATAR_BYTES);
+        let tex = gdk::Texture::from_bytes(&bytes).ok()?;
+        *cell.borrow_mut() = Some(tex.clone());
+        Some(tex)
+    })
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeveloperProfile {
     pub login: String,
     pub name: String,
-    pub avatar_url: String,
     pub html_url: String,
     pub bio: String,
     pub company: String,
     pub location: String,
     pub blog: String,
     pub twitter_username: String,
-    pub public_repos: u64,
-    pub followers: u64,
-    pub following: u64,
-    pub updated_at: String,
-    pub repos: Vec<DeveloperRepo>,
 }
 
 impl Default for DeveloperProfile {
@@ -415,45 +604,17 @@ impl Default for DeveloperProfile {
 }
 
 impl DeveloperProfile {
-    /// Baseline snapshot populated from `https://api.github.com/users/Lalitmukesh69`.
+    /// Static bundled developer profile shown instantaneously in "About the developer".
     pub fn snapshot() -> Self {
         Self {
             login: GITHUB_LOGIN.into(),
             name: "Lalit mukesh".into(),
-            avatar_url: "https://avatars.githubusercontent.com/u/123398933?v=4".into(),
             html_url: "https://github.com/Lalitmukesh69".into(),
             bio: "I'm a Ai Software engineer and full stack developer based in Berlin. I love building web apps, AI agent products, automations, and open-source projects.".into(),
             company: "IRM".into(),
             location: "Berlin".into(),
-            blog: "m.lalitm.me".into(),
+            blog: "lm3.tech".into(),
             twitter_username: "lalit73483".into(),
-            public_repos: 17,
-            followers: 5,
-            following: 3,
-            updated_at: String::new(),
-            repos: vec![
-                DeveloperRepo {
-                    name: "smartconnect-Linux".into(),
-                    html_url: "https://github.com/Lalitmukesh69/smartconnect-Linux".into(),
-                    description: Some("Enhanced GTK4/libadwaita user interface and desktop experience for smartconnect-linux".into()),
-                    language: Some("Rust".into()),
-                    stargazers_count: 1,
-                },
-                DeveloperRepo {
-                    name: "doxy-lubricants-cfo-ai-Agent".into(),
-                    html_url: "https://github.com/Lalitmukesh69/doxy-lubricants-cfo-ai-Agent".into(),
-                    description: Some("Motor-oil logistics AI agent with data science forecasting and CFO analytics suite.".into()),
-                    language: Some("TypeScript".into()),
-                    stargazers_count: 1,
-                },
-                DeveloperRepo {
-                    name: "DuoLauncher".into(),
-                    html_url: "https://github.com/Lalitmukesh69/DuoLauncher".into(),
-                    description: Some("An experimental Android launcher for foldables, with a right-side dock, native widgets, and overlapping unfolded Home pages.".into()),
-                    language: Some("Kotlin".into()),
-                    stargazers_count: 0,
-                },
-            ],
         }
     }
 
@@ -467,49 +628,6 @@ impl DeveloperProfile {
     }
 }
 
-#[derive(Deserialize)]
-struct GitHubUserApi {
-    login: String,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    avatar_url: Option<String>,
-    #[serde(default)]
-    html_url: Option<String>,
-    #[serde(default)]
-    bio: Option<String>,
-    #[serde(default)]
-    company: Option<String>,
-    #[serde(default)]
-    location: Option<String>,
-    #[serde(default)]
-    blog: Option<String>,
-    #[serde(default)]
-    twitter_username: Option<String>,
-    #[serde(default)]
-    public_repos: u64,
-    #[serde(default)]
-    followers: u64,
-    #[serde(default)]
-    following: u64,
-    #[serde(default)]
-    updated_at: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct GitHubRepoApi {
-    name: String,
-    html_url: String,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
-    language: Option<String>,
-    #[serde(default)]
-    stargazers_count: u64,
-    #[serde(default)]
-    fork: bool,
-}
-
 pub fn normalize_web_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -520,153 +638,6 @@ pub fn normalize_web_url(raw: &str) -> Option<String> {
     } else {
         Some(format!("https://{trimmed}"))
     }
-}
-
-pub fn parse_github_response(user_json: &str, repos_json: Option<&str>) -> Result<DeveloperProfile, String> {
-    let user: GitHubUserApi = serde_json::from_str(user_json).map_err(|e| format!("invalid GitHub user JSON: {e}"))?;
-    let clean = |s: Option<String>, fallback: &str| -> String {
-        s.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()).unwrap_or_else(|| fallback.to_owned())
-    };
-    let clean_opt = |s: Option<String>| -> String {
-        s.map(|v| v.trim().to_owned()).unwrap_or_default()
-    };
-
-    let mut repos: Vec<DeveloperRepo> = repos_json
-        .and_then(|raw| serde_json::from_str::<Vec<GitHubRepoApi>>(raw).ok())
-        .map(|items| {
-            let mut filtered: Vec<DeveloperRepo> = items
-                .into_iter()
-                .filter(|r| !r.fork)
-                .map(|r| DeveloperRepo {
-                    name: r.name,
-                    html_url: r.html_url,
-                    description: r.description.map(|d| d.trim().to_owned()).filter(|d| !d.is_empty()),
-                    language: r.language.map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()),
-                    stargazers_count: r.stargazers_count,
-                })
-                .collect();
-            filtered.sort_by_key(|r| if r.name == "smartconnect-Linux" { 0 } else { 1 });
-            filtered.truncate(3);
-            filtered
-        })
-        .unwrap_or_else(|| DeveloperProfile::snapshot().repos);
-
-    if repos.is_empty() {
-        repos = DeveloperProfile::snapshot().repos;
-    }
-
-    let login = if user.login.trim().is_empty() { GITHUB_LOGIN.to_owned() } else { user.login.trim().to_owned() };
-    Ok(DeveloperProfile {
-        name: clean(user.name, &login),
-        avatar_url: clean_opt(user.avatar_url),
-        html_url: clean(user.html_url, &format!("https://github.com/{login}")),
-        bio: clean_opt(user.bio),
-        company: clean_opt(user.company),
-        location: clean_opt(user.location),
-        blog: clean_opt(user.blog),
-        twitter_username: clean_opt(user.twitter_username),
-        login,
-        public_repos: user.public_repos,
-        followers: user.followers,
-        following: user.following,
-        updated_at: clean_opt(user.updated_at),
-        repos,
-    })
-}
-
-fn developer_cache_dir() -> PathBuf {
-    std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"))
-        .join("smartconnect-linux")
-}
-
-fn developer_profile_cache_path() -> PathBuf {
-    developer_cache_dir().join("developer-github.json")
-}
-
-fn developer_avatar_cache_path() -> PathBuf {
-    developer_cache_dir().join("developer-avatar.png")
-}
-
-fn load_cached_developer() -> DeveloperProfile {
-    std::fs::read_to_string(developer_profile_cache_path())
-        .ok()
-        .and_then(|raw| serde_json::from_str::<DeveloperProfile>(&raw).ok())
-        .unwrap_or_else(DeveloperProfile::snapshot)
-}
-
-fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(tmp, path)
-}
-
-fn curl_text(url: &str) -> Result<String, String> {
-    let out = Command::new("curl")
-        .args([
-            "-fsSL",
-            "-m",
-            "8",
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-H",
-            "User-Agent: smartconnect-gui",
-            url,
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("could not run curl: {e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        return Err(if stderr.is_empty() { format!("HTTP status {}", out.status) } else { stderr });
-    }
-    String::from_utf8(out.stdout).map_err(|e| format!("invalid UTF-8 response: {e}"))
-}
-
-fn curl_bytes(url: &str) -> Result<Vec<u8>, String> {
-    let out = Command::new("curl")
-        .args(["-fsSL", "-m", "8", "-H", "User-Agent: smartconnect-gui", url])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("could not download avatar: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("avatar download failed ({})", out.status));
-    }
-    Ok(out.stdout)
-}
-
-fn fetch_developer_from_github() -> Result<(DeveloperProfile, Option<PathBuf>), String> {
-    let user_url = format!("https://api.github.com/users/{GITHUB_LOGIN}");
-    let repos_url = format!("https://api.github.com/users/{GITHUB_LOGIN}/repos?sort=updated&per_page=6&type=owner");
-    let user_json = curl_text(&user_url)?;
-    let repos_json = curl_text(&repos_url).ok();
-    let profile = parse_github_response(&user_json, repos_json.as_deref())?;
-
-    if let Ok(json) = serde_json::to_string_pretty(&profile) {
-        let _ = write_atomic_bytes(&developer_profile_cache_path(), format!("{json}\n").as_bytes());
-    }
-
-    let avatar_path = if !profile.avatar_url.is_empty() {
-        let dest = developer_avatar_cache_path();
-        if let Ok(bytes) = curl_bytes(&profile.avatar_url) {
-            if write_atomic_bytes(&dest, &bytes).is_ok() {
-                Some(dest)
-            } else {
-                None
-            }
-        } else {
-            dest.is_file().then_some(dest)
-        }
-    } else {
-        None
-    };
-
-    Ok((profile, avatar_path))
 }
 
 fn platform_link_button(
@@ -683,7 +654,7 @@ fn platform_link_button(
         .build();
     let p_ic = ModernIcon::new(platform_icon, 16);
     let lbl = gtk::Label::builder().label(label).build();
-    let ext_ic = ModernIcon::new(IconKind::ExternalLink, 12);
+    let ext_ic = ModernIcon::new(IconKind::ExternalLink, 16);
     ext_ic.add_css_class("sc-secondary");
     row.append(p_ic.widget());
     row.append(&lbl);
@@ -705,58 +676,24 @@ fn platform_link_button(
     btn
 }
 
-#[derive(Clone, Debug)]
-pub enum DeveloperDialogState {
-    Loading,
-    Loaded {
-        profile: DeveloperProfile,
-        avatar_path: Option<PathBuf>,
-        updated_caption: String,
-    },
-    Error {
-        message: String,
-        cached: Option<(DeveloperProfile, Option<PathBuf>, String)>,
-    },
-}
-
-fn build_loaded_profile_content(
+fn populate_developer_profile(
     prim: &DialogPrimitive,
     profile: &DeveloperProfile,
-    avatar_path: Option<&Path>,
 ) {
-    // 1. Profile row: 72x72 avatar + text stack (left-aligned)
-    let avatar_frame = gtk::Box::builder()
-        .width_request(72)
-        .height_request(72)
-        .css_classes(["sc-dialog-avatar"])
-        .overflow(gtk::Overflow::Hidden)
-        .valign(gtk::Align::Center)
-        .build();
-
-    let avatar_stack = gtk::Stack::new();
-    let fallback = adw::Avatar::builder()
-        .size(72)
+    // 1. Profile row: compact 64x64 bundled circular avatar + text stack (left-aligned)
+    let avatar = adw::Avatar::builder()
+        .size(64)
         .text(&profile.name)
         .show_initials(true)
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Center)
+        .hexpand(false)
+        .vexpand(false)
+        .css_classes(["sc-dialog-avatar"])
         .build();
-    let pic = gtk::Picture::builder()
-        .content_fit(gtk::ContentFit::Cover)
-        .width_request(72)
-        .height_request(72)
-        .css_classes(["sc-dialog-avatar-img"])
-        .overflow(gtk::Overflow::Hidden)
-        .build();
-
-    avatar_stack.add_named(&fallback, Some("fallback"));
-    avatar_stack.add_named(&pic, Some("image"));
-
-    if let Some(Ok(tex)) = avatar_path.map(gdk::Texture::from_filename) {
-        pic.set_paintable(Some(&tex));
-        avatar_stack.set_visible_child_name("image");
-    } else {
-        avatar_stack.set_visible_child_name("fallback");
+    if let Some(tex) = developer_avatar_texture() {
+        avatar.set_custom_image(Some(&tex));
     }
-    avatar_frame.append(&avatar_stack);
 
     // Text stack
     let name_lbl = gtk::Label::builder()
@@ -788,7 +725,7 @@ fn build_loaded_profile_content(
         .build();
 
     if !profile.location.is_empty() {
-        let pin = ModernIcon::new(IconKind::MapPin, 13);
+        let pin = ModernIcon::new(IconKind::MapPin, 16);
         pin.add_css_class("sc-secondary");
         let loc_lbl = gtk::Label::builder().label(&profile.location).css_classes(["sc-dialog-dev-meta"]).build();
         meta_box.append(pin.widget());
@@ -799,7 +736,7 @@ fn build_loaded_profile_content(
         meta_box.append(&dot_sep);
     }
     if !profile.company.is_empty() {
-        let bld = ModernIcon::new(IconKind::Building, 13);
+        let bld = ModernIcon::new(IconKind::Building, 16);
         bld.add_css_class("sc-secondary");
         let comp_lbl = gtk::Label::builder().label(&profile.company).css_classes(["sc-dialog-dev-meta"]).build();
         meta_box.append(bld.widget());
@@ -823,18 +760,18 @@ fn build_loaded_profile_content(
         .spacing(16)
         .valign(gtk::Align::Center)
         .build();
-    profile_row.append(&avatar_frame);
+    profile_row.append(&avatar);
     profile_row.append(&text_stack);
     prim.body_box.append(&profile_row);
 
-    // 2. Bio: 14/22, max 56ch, left-aligned, 16px below header row
+    // 2. Bio: 14/22, full wide card width, left-aligned
     if !profile.bio.is_empty() {
         let bio_lbl = gtk::Label::builder()
             .label(&profile.bio)
             .xalign(0.0)
+            .hexpand(true)
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .max_width_chars(56)
             .css_classes(["sc-dialog-bio"])
             .build();
         prim.body_box.append(&bio_lbl);
@@ -883,288 +820,44 @@ fn build_loaded_profile_content(
     prim.body_box.append(&links_box);
 }
 
-/// Builds a modern libadwaita "About the developer" dialog primitive for a given state.
-pub fn build_developer_dialog_for_state(
+/// Builds the static, instant "About the developer" dialog primitive.
+pub fn build_developer_dialog(
     dialog: Option<adw::Dialog>,
-    state: &DeveloperDialogState,
-    on_refresh: Rc<dyn Fn()>,
-    on_retry: Rc<dyn Fn()>,
+    profile: &DeveloperProfile,
 ) -> DialogPrimitive {
     let prim = match dialog {
-        Some(d) => DialogPrimitive::with_dialog(d, DialogSize::Md, "About the developer", None),
-        None => DialogPrimitive::new(DialogSize::Md, "About the developer", None),
+        Some(d) => DialogPrimitive::with_dialog(d, DialogSize::Lg, "About the developer", None),
+        None => DialogPrimitive::new(DialogSize::Lg, "About the developer", None),
     };
     prim.close_button.grab_focus();
 
-    match state {
-        DeveloperDialogState::Loading => {
-            // Skeletons
-            let avatar_skel = skeleton(72, 72);
-            avatar_skel.set_css_classes(&["sc-skeleton", "sc-dialog-avatar"]);
+    populate_developer_profile(&prim, profile);
 
-            let name_skel = skeleton(150, 24);
-            let handle_skel = skeleton(100, 14);
-            let meta_skel = skeleton(120, 14);
+    let caption_lbl = gtk::Label::builder()
+        .label("Smart Connect for Linux")
+        .xalign(0.0)
+        .css_classes(["sc-dialog-footer-caption"])
+        .build();
+    prim.footer_left_caption.append(&caption_lbl);
 
-            let text_stack = gtk::Box::builder()
-                .orientation(gtk::Orientation::Vertical)
-                .spacing(6)
-                .hexpand(true)
-                .valign(gtk::Align::Center)
-                .build();
-            text_stack.append(&name_skel);
-            text_stack.append(&handle_skel);
-            text_stack.append(&meta_skel);
-
-            let profile_row = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(16)
-                .valign(gtk::Align::Center)
-                .build();
-            profile_row.append(&avatar_skel);
-            profile_row.append(&text_stack);
-            prim.body_box.append(&profile_row);
-
-            // Bio skeletons (3 lines)
-            let bio_box = gtk::Box::builder()
-                .orientation(gtk::Orientation::Vertical)
-                .spacing(8)
-                .margin_top(8)
-                .build();
-            bio_box.append(&skeleton(420, 14));
-            bio_box.append(&skeleton(360, 14));
-            bio_box.append(&skeleton(240, 14));
-            prim.body_box.append(&bio_box);
-
-            // Link skeletons (3 buttons)
-            let links_box = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(8)
-                .margin_top(8)
-                .build();
-            links_box.append(&skeleton(96, 36));
-            links_box.append(&skeleton(108, 36));
-            links_box.append(&skeleton(120, 36));
-            prim.body_box.append(&links_box);
-
-            // Footer
-            let caption_lbl = gtk::Label::builder()
-                .label("Connecting to GitHub…")
-                .xalign(0.0)
-                .css_classes(["sc-dialog-footer-caption"])
-                .build();
-            prim.footer_left_caption.append(&caption_lbl);
-
-            let refresh_btn = ghost_button("Refresh");
-            refresh_btn.set_sensitive(false);
-            let spin = adw::Spinner::builder().width_request(16).height_request(16).build();
-            let refresh_box = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(6)
-                .valign(gtk::Align::Center)
-                .build();
-            refresh_box.append(&spin);
-            refresh_box.append(&gtk::Label::new(Some("Refresh")));
-            refresh_btn.set_child(Some(&refresh_box));
-            prim.footer_actions.append(&refresh_btn);
-
-            prim.announce("Loading developer profile from GitHub");
+    let close_btn = secondary_button("Close");
+    let d_weak = prim.dialog.downgrade();
+    close_btn.connect_clicked(move |_| {
+        if let Some(d) = d_weak.upgrade() {
+            d.close();
         }
-        DeveloperDialogState::Loaded { profile, avatar_path, updated_caption } => {
-            build_loaded_profile_content(&prim, profile, avatar_path.as_deref());
+    });
+    prim.footer_actions.append(&close_btn);
 
-            // Footer
-            let dot = status_dot(ConnectionState::Connected);
-            let caption_lbl = gtk::Label::builder()
-                .label(updated_caption)
-                .xalign(0.0)
-                .css_classes(["sc-dialog-footer-caption"])
-                .tooltip_text(format!("https://api.github.com/users/{}", profile.login))
-                .build();
-            prim.footer_left_caption.append(&dot);
-            prim.footer_left_caption.append(&caption_lbl);
-
-            let refresh_btn = ghost_button("Refresh");
-            let r_ic = ModernIcon::new(IconKind::Refresh, 14);
-            let refresh_box = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(6)
-                .valign(gtk::Align::Center)
-                .build();
-            refresh_box.append(r_ic.widget());
-            refresh_box.append(&gtk::Label::new(Some("Refresh")));
-            refresh_btn.set_child(Some(&refresh_box));
-            let on_r = on_refresh.clone();
-            refresh_btn.connect_clicked(move |_| on_r());
-            prim.footer_actions.append(&refresh_btn);
-
-            prim.announce(&format!("Loaded developer profile for {}", profile.name));
-        }
-        DeveloperDialogState::Error { message, cached } => {
-            let notice = notice_banner(IconKind::WifiOff, message);
-            prim.body_box.append(&notice);
-
-            if let Some((cached_prof, cached_av, caption)) = cached {
-                build_loaded_profile_content(&prim, cached_prof, cached_av.as_deref());
-
-                let caption_lbl = gtk::Label::builder()
-                    .label(caption)
-                    .xalign(0.0)
-                    .css_classes(["sc-dialog-footer-caption"])
-                    .tooltip_text(format!("https://api.github.com/users/{}", cached_prof.login))
-                    .build();
-                prim.footer_left_caption.append(&caption_lbl);
-            } else {
-                let empty = empty_state(IconKind::User, "No cached developer profile available offline.");
-                prim.body_box.append(&empty);
-
-                let caption_lbl = gtk::Label::builder()
-                    .label("Offline")
-                    .xalign(0.0)
-                    .css_classes(["sc-dialog-footer-caption"])
-                    .build();
-                prim.footer_left_caption.append(&caption_lbl);
-            }
-
-            let retry_btn = secondary_button("Retry");
-            let on_ret = on_retry.clone();
-            retry_btn.connect_clicked(move |_| on_ret());
-            prim.footer_actions.append(&retry_btn);
-
-            prim.announce("Couldn't load latest profile from GitHub");
-        }
-    }
-
+    prim.announce(&format!("About the developer: {}", profile.name));
     prim
 }
 
-/// Presents the redesigned "About Developer" modal populated from GitHub (`Lalitmukesh69`).
+/// Presents the static, saved "About the developer" modal immediately without network requests.
 pub fn present_developer_dialog(parent: &impl IsA<gtk::Widget>) {
-    let state_cell: Rc<RefCell<DeveloperDialogState>> = Rc::new(RefCell::new(DeveloperDialogState::Loading));
-
-    let dialog = adw::Dialog::builder()
-        .content_width(DIALOG_WIDTH_MD)
-        .can_close(true)
-        .css_classes(["sc-dialog"])
-        .build();
-
-    let redraw: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
-
-    let redraw_fn: Rc<dyn Fn()> = {
-        let dialog = dialog.clone();
-        let state_cell = state_cell.clone();
-        let redraw = redraw.clone();
-
-        Rc::new(move || {
-            let current_state = state_cell.borrow().clone();
-
-            let on_refresh: Rc<dyn Fn()> = {
-                let state_cell = state_cell.clone();
-                let redraw = redraw.clone();
-                let dialog_weak = dialog.downgrade();
-                Rc::new(move || {
-                    *state_cell.borrow_mut() = DeveloperDialogState::Loading;
-                    if let Some(r) = redraw.borrow().as_ref() {
-                        r();
-                    }
-
-                    let state_cell_done = state_cell.clone();
-                    let redraw_done = redraw.clone();
-                    let dialog_weak_done = dialog_weak.clone();
-
-                    glib::spawn_future_local(async move {
-                        let res = gio::spawn_blocking(fetch_developer_from_github).await;
-                        if dialog_weak_done.upgrade().is_none() {
-                            return;
-                        }
-                        match res {
-                            Ok(Ok((profile, avatar_path))) => {
-                                *state_cell_done.borrow_mut() = DeveloperDialogState::Loaded {
-                                    profile,
-                                    avatar_path,
-                                    updated_caption: "Live from GitHub · updated just now".to_owned(),
-                                };
-                            }
-                            Ok(Err(err)) => {
-                                let cached_profile = load_cached_developer();
-                                let cached_avatar = developer_avatar_cache_path();
-                                let cached_opt = if cached_avatar.is_file() {
-                                    Some((cached_profile, Some(cached_avatar), "Offline · showing cached profile".to_owned()))
-                                } else {
-                                    None
-                                };
-                                *state_cell_done.borrow_mut() = DeveloperDialogState::Error {
-                                    message: format!("Couldn't load the latest profile: {err}"),
-                                    cached: cached_opt,
-                                };
-                            }
-                            Err(_) => {
-                                *state_cell_done.borrow_mut() = DeveloperDialogState::Error {
-                                    message: "Background GitHub task failed".to_owned(),
-                                    cached: None,
-                                };
-                            }
-                        }
-                        if let Some(r) = redraw_done.borrow().as_ref() {
-                            r();
-                        }
-                    });
-                })
-            };
-
-            let on_retry = on_refresh.clone();
-
-            build_developer_dialog_for_state(Some(dialog.clone()), &current_state, on_refresh, on_retry);
-        })
-    };
-
-    *redraw.borrow_mut() = Some(redraw_fn.clone());
-    redraw_fn();
-
-    dialog.present(Some(parent));
-
-    // Fetch initial profile
-    let state_cell_done = state_cell.clone();
-    let redraw_done = redraw.clone();
-    let dialog_weak_done = dialog.downgrade();
-
-    glib::spawn_future_local(async move {
-        let res = gio::spawn_blocking(fetch_developer_from_github).await;
-        if dialog_weak_done.upgrade().is_none() {
-            return;
-        }
-        match res {
-            Ok(Ok((profile, avatar_path))) => {
-                *state_cell_done.borrow_mut() = DeveloperDialogState::Loaded {
-                    profile,
-                    avatar_path,
-                    updated_caption: "Live from GitHub · updated 2 min ago".to_owned(),
-                };
-            }
-            Ok(Err(err)) => {
-                let cached_profile = load_cached_developer();
-                let cached_avatar = developer_avatar_cache_path();
-                let cached_opt = if cached_avatar.is_file() {
-                    Some((cached_profile, Some(cached_avatar), "Offline · showing cached profile".to_owned()))
-                } else {
-                    None
-                };
-                *state_cell_done.borrow_mut() = DeveloperDialogState::Error {
-                    message: format!("Couldn't load the latest profile: {err}"),
-                    cached: cached_opt,
-                };
-            }
-            Err(_) => {
-                *state_cell_done.borrow_mut() = DeveloperDialogState::Error {
-                    message: "Background GitHub task failed".to_owned(),
-                    cached: None,
-                };
-            }
-        }
-        if let Some(r) = redraw_done.borrow().as_ref() {
-            r();
-        }
-    });
+    let profile = DeveloperProfile::snapshot();
+    let prim = build_developer_dialog(None, &profile);
+    prim.dialog.present(Some(parent));
 }
 
 #[cfg(test)]
@@ -1185,56 +878,25 @@ mod tests {
     }
 
     #[test]
-    fn parses_github_profile_and_normalizes_links() {
-        let user = r#"{
-            "login": "Lalitmukesh69",
-            "name": "Lalit mukesh ",
-            "avatar_url": "https://avatars.githubusercontent.com/u/123398933?v=4",
-            "html_url": "https://github.com/Lalitmukesh69",
-            "bio": "AI software engineer in Berlin.",
-            "company": "IRM",
-            "location": "Berlin",
-            "blog": "m.lalitm.me",
-            "twitter_username": "lalit73483",
-            "public_repos": 17,
-            "followers": 5,
-            "following": 3
-        }"#;
-        let repos = r#"[
-            {"name":"other","html_url":"https://github.com/Lalitmukesh69/other","description":null,"language":"TypeScript","stargazers_count":0,"fork":false},
-            {"name":"smartconnect-Linux","html_url":"https://github.com/Lalitmukesh69/smartconnect-Linux","description":"UI redesign","language":"Rust","stargazers_count":1,"fork":false},
-            {"name":"forked-repo","html_url":"https://github.com/Lalitmukesh69/forked-repo","description":"Fork","language":"C","stargazers_count":9,"fork":true}
-        ]"#;
-        let parsed = parse_github_response(user, Some(repos)).unwrap();
-        assert_eq!(parsed.name, "Lalit mukesh");
-        assert_eq!(parsed.location, "Berlin");
-        assert_eq!(parsed.company, "IRM");
-        assert_eq!(parsed.public_repos, 17);
-        assert_eq!(parsed.website_url().as_deref(), Some("https://m.lalitm.me"));
-        assert_eq!(parsed.twitter_url().as_deref(), Some("https://x.com/lalit73483"));
-        assert_eq!(parsed.repos.len(), 2);
-        assert_eq!(parsed.repos[0].name, "smartconnect-Linux");
+    fn normalizes_developer_links_and_static_snapshot() {
+        let p = DeveloperProfile::snapshot();
+        assert_eq!(p.login, "Lalitmukesh69");
+        assert_eq!(p.name, "Lalit mukesh");
+        assert_eq!(p.location, "Berlin");
+        assert_eq!(p.company, "IRM");
+        assert_eq!(p.blog, "lm3.tech");
+        assert_eq!(p.website_url().as_deref(), Some("https://lm3.tech"));
+        assert_eq!(p.twitter_url().as_deref(), Some("https://x.com/lalit73483"));
+        assert_eq!(normalize_web_url(""), None);
+        assert_eq!(normalize_web_url("https://lm3.tech").as_deref(), Some("https://lm3.tech"));
     }
 
     #[test]
-    fn handles_null_optional_github_fields() {
-        let user = r#"{
-            "login": "Lalitmukesh69",
-            "name": null,
-            "bio": null,
-            "company": null,
-            "location": null,
-            "blog": "",
-            "twitter_username": null,
-            "public_repos": 4,
-            "followers": 1,
-            "following": 2
-        }"#;
-        let parsed = parse_github_response(user, None).unwrap();
-        assert_eq!(parsed.name, "Lalitmukesh69");
-        assert!(parsed.bio.is_empty());
-        assert_eq!(parsed.website_url(), None);
-        assert_eq!(parsed.twitter_url(), None);
-        assert!(!parsed.repos.is_empty());
+    fn bundled_developer_avatar_decodes_cleanly() {
+        crate::theme::run_gtk_test(|| {
+            let tex = developer_avatar_texture().expect("bundled developer avatar JPEG must decode cleanly");
+            assert_eq!(tex.width(), 460);
+            assert_eq!(tex.height(), 460);
+        });
     }
 }
