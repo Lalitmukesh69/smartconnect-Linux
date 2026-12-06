@@ -45,7 +45,7 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
 pub struct OutFile {
     pub name: String,
     pub mime_type: String,
-    pub data: Vec<u8>,
+    pub data: Arc<[u8]>,
 }
 
 /// An offered transfer: its id, the zip it serves and the `sendRequest` that describes it.
@@ -79,7 +79,7 @@ impl Registry {
     /// Zips `files` and offers them. The phone learns about it from the caller (for the clipboard,
     /// a service 2 message carrying our port and certificate fingerprint).
     pub fn offer(&self, files: &[OutFile], sender_id: &str, sender_name: &str) -> Arc<Transfer> {
-        let entries: Vec<(&str, &[u8])> = files.iter().map(|f| (f.name.as_str(), f.data.as_slice())).collect();
+        let entries: Vec<(&str, &[u8])> = files.iter().map(|f| (f.name.as_str(), &*f.data)).collect();
         let zip = zip::write_stored(&entries);
         let task_id = fresh_id(32);
         let request = SendRequest {
@@ -255,7 +255,7 @@ mod tests {
     use crate::frame::ClientIds;
 
     fn png() -> OutFile {
-        OutFile { name: "clipboard.png".into(), mime_type: "image/png".into(), data: b"\x89PNG\r\n\x1a\nfake".to_vec() }
+        OutFile { name: "clipboard.png".into(), mime_type: "image/png".into(), data: b"\x89PNG\r\n\x1a\nfake".to_vec().into() }
     }
 
     #[test]
