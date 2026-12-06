@@ -236,10 +236,13 @@ pub struct AppsPage {
     empty_search: gtk::Box,
     running: adw::PreferencesGroup,
     recent_group: gtk::Box,
-    recent_flow: gtk::Box,
+    recent_flow: gtk::FlowBox,
     flow: gtk::FlowBox,
     state: RefCell<AppsState>,
+    tiles_built: Cell<bool>,
+    visible: Cell<bool>,
     polling: Cell<bool>,
+    poll_timer: RefCell<Option<glib::SourceId>>,
     on_sessions: RefCell<Option<Box<dyn Fn()>>>,
     on_apps: RefCell<Option<Box<dyn Fn()>>>,
     /// Watches the icon cache dir so icons written by the stream host / icon download show up.
@@ -321,10 +324,16 @@ impl AppsPage {
             .visible(false)
             .build();
 
-        // Recent apps inside ONE Surface
-        let recent_flow = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .css_classes(["sc-surface"])
+        // Recent apps in a clean multi-column grid (icon + app name, click card to open)
+        let recent_flow = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .homogeneous(true)
+            .min_children_per_line(2)
+            .max_children_per_line(3)
+            .row_spacing(10)
+            .column_spacing(10)
+            .css_classes(["sc-apps-grid"])
+            .hexpand(true)
             .build();
         let recent_group = section("Recent", Some("Recently streamed applications"), &recent_flow);
         recent_group.set_visible(false);
@@ -412,7 +421,10 @@ impl AppsPage {
             recent_flow,
             flow,
             state: RefCell::new(AppsState { recent: prefs::load().apps.recent, ..AppsState::default() }),
+            tiles_built: Cell::new(false),
+            visible: Cell::new(false),
             polling: Cell::new(false),
+            poll_timer: RefCell::default(),
             on_sessions: RefCell::default(),
             on_apps: RefCell::default(),
             _icon_monitor: icon_monitor,
@@ -450,8 +462,8 @@ impl AppsPage {
             });
         }
 
-        page.set_apps(cached_apps());
-        page.start_polling();
+        page.state.borrow_mut().apps = cached_apps();
+        page.update_controls();
         (page, stack.upcast())
     }
 
@@ -524,7 +536,7 @@ impl AppsPage {
 
     /// Re-resolves every icon after the cache dir changed, debounced (icons arrive in bursts).
     fn schedule_icon_rescan(self: &Rc<Self>) {
-        if self.icon_rescan.replace(true) {
+        if !self.tiles_built.get() || self.icon_rescan.replace(true) {
             return;
         }
         let weak = Rc::downgrade(self);
@@ -538,6 +550,9 @@ impl AppsPage {
 
     /// Resolves every tile's and chip's icon again (new files, a changed theme or new desktop apps).
     fn refresh_icons(self: &Rc<Self>) {
+        if !self.tiles_built.get() {
+            return;
+        }
         icons::rescan();
         for tile in &self.state.borrow().rows {
             tile.icon.set(&tile.query);
@@ -573,9 +588,21 @@ impl AppsPage {
 
     pub fn set_connected(self: &Rc<Self>, connected: bool) {
         let mut st = self.state.borrow_mut();
+        let was = st.connected;
         st.connected = connected;
         drop(st);
         self.update_controls();
+        if connected && !was {
+            self.poll_now();
+        }
+    }
+
+    pub fn set_visible(self: &Rc<Self>, visible: bool) {
+        self.visible.set(visible);
+        if visible {
+            self.shown();
+        }
+        self.sync_polling();
     }
 
     /// Focuses the app search entry (e.g. from Ctrl+F).
@@ -585,6 +612,7 @@ impl AppsPage {
 
     /// The page was shown: load the phone's list once per run.
     pub fn shown(self: &Rc<Self>) {
+        self.ensure_tiles();
         let st = self.state.borrow();
         let want = st.connected && !st.fetched && !st.fetching;
         drop(st);
@@ -641,15 +669,23 @@ impl AppsPage {
         });
     }
 
-    fn set_apps(self: &Rc<Self>, apps: Vec<App>) {
-        let mut st = self.state.borrow_mut();
-        if st.apps == apps && !st.rows.is_empty() {
+    fn ensure_tiles(self: &Rc<Self>) {
+        if self.tiles_built.replace(true) {
             return;
         }
+        self.build_tiles();
+        self.apply_filter();
+        self.rebuild_recent();
+        self.update_controls();
+    }
+
+    fn build_tiles(self: &Rc<Self>) {
+        let mut st = self.state.borrow_mut();
         for tile in st.rows.drain(..) {
             self.flow.remove(&tile.child);
         }
         icons::rescan();
+        let apps = st.apps.clone();
         for app in &apps {
             let (button, icon) = self.app_row(app);
             self.flow.append(&button);
@@ -657,10 +693,21 @@ impl AppsPage {
             let child = button.parent().and_downcast::<gtk::FlowBoxChild>().expect("flowbox child");
             st.rows.push(Tile { child, hay: format!("{} {}", app.name, app.pkg).to_lowercase(), icon, query: app.query() });
         }
+    }
+
+    fn set_apps(self: &Rc<Self>, apps: Vec<App>) {
+        let built = self.tiles_built.get();
+        let mut st = self.state.borrow_mut();
+        if st.apps == apps && (!built || !st.rows.is_empty()) {
+            return;
+        }
         st.apps = apps;
         drop(st);
-        self.apply_filter();
-        self.rebuild_recent();
+        if built {
+            self.build_tiles();
+            self.apply_filter();
+            self.rebuild_recent();
+        }
         self.update_controls();
         if let Some(f) = self.on_apps.borrow().as_ref() {
             f();
@@ -724,56 +771,55 @@ impl AppsPage {
         (tile_btn.upcast(), icon)
     }
 
-    fn recent_row(self: &Rc<Self>, app: &App) -> gtk::Widget {
-        let icon = IconSlot::new(40);
+    fn recent_tile(self: &Rc<Self>, app: &App) -> gtk::Widget {
+        let icon = IconSlot::new(36);
         icon.set(&app.query());
+        icon.widget().set_halign(gtk::Align::Center);
+        icon.widget().set_valign(gtk::Align::Center);
+        icon.widget().set_hexpand(false);
 
         let title_lbl = gtk::Label::builder()
             .label(&app.name)
             .xalign(0.0)
+            .hexpand(true)
+            .single_line_mode(true)
             .css_classes(["sc-row-title"])
             .ellipsize(gtk::pango::EllipsizeMode::End)
-            .build();
-
-        let sub_lbl = gtk::Label::builder()
-            .label("Recently streamed")
-            .xalign(0.0)
-            .css_classes(["sc-row-helper"])
-            .build();
-
-        let text_col = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
-            .hexpand(true)
             .valign(gtk::Align::Center)
             .build();
-        text_col.append(&title_lbl);
-        text_col.append(&sub_lbl);
-
-        let launch_btn = row_action_button("Launch", false);
 
         let row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(crate::tokens::SPACE_3)
-            .css_classes(["sc-row", "sc-row-interactive"])
+            .valign(gtk::Align::Center)
             .build();
         row.append(icon.widget());
-        row.append(&text_col);
-        row.append(&launch_btn);
+        row.append(&title_lbl);
+
+        let tile_btn = gtk::Button::builder()
+            .child(&row)
+            .css_classes(["sc-recent-tile"])
+            .hexpand(true)
+            .tooltip_text(if app.work {
+                format!("Open {} (Work profile)\n{}", app.name, app.pkg)
+            } else {
+                format!("Open {}\n{}", app.name, app.pkg)
+            })
+            .build();
 
         let weak = Rc::downgrade(self);
         let app_clone = app.clone();
-        let btn = launch_btn.downgrade();
-        launch_btn.connect_clicked(move |_| {
+        let btn = tile_btn.downgrade();
+        tile_btn.connect_clicked(move |_| {
             if let (Some(p), Some(b)) = (weak.upgrade(), btn.upgrade()) {
                 p.launch(&app_clone, &b);
             }
         });
 
-        row.upcast()
+        tile_btn.upcast()
     }
 
-    /// Rebuilds the Recent chips from the remembered packages that are in the current app list.
+    /// Rebuilds the Recent tiles from the remembered packages that are in the current app list.
     fn rebuild_recent(self: &Rc<Self>) {
         while let Some(child) = self.recent_flow.first_child() {
             self.recent_flow.remove(&child);
@@ -782,12 +828,9 @@ impl AppsPage {
             let st = self.state.borrow();
             st.recent.iter().filter_map(|pkg| st.apps.iter().find(|a| &a.pkg == pkg).cloned()).collect()
         };
-        for (i, app) in apps.iter().enumerate() {
-            if i > 0 {
-                self.recent_flow.append(&hairline());
-            }
-            let row = self.recent_row(app);
-            self.recent_flow.append(&row);
+        for app in &apps {
+            let tile = self.recent_tile(app);
+            self.recent_flow.insert(&tile, -1);
         }
         self.recent_group.set_visible(!apps.is_empty());
     }
@@ -808,7 +851,9 @@ impl AppsPage {
                 eprintln!("smartconnect-gui: could not save the recent apps: {e}");
             }
         }
-        self.rebuild_recent();
+        if self.tiles_built.get() {
+            self.rebuild_recent();
+        }
         if let Some(f) = self.on_apps.borrow().as_ref() {
             f();
         }
@@ -868,14 +913,26 @@ impl AppsPage {
 
     // ── Running sessions ────────────────────────────────────────────────────
 
-    fn start_polling(self: &Rc<Self>) {
-        self.poll_now();
-        let weak = Rc::downgrade(self);
-        glib::timeout_add_local(POLL, move || {
-            let Some(p) = weak.upgrade() else { return glib::ControlFlow::Break };
-            p.poll_now();
-            glib::ControlFlow::Continue
-        });
+    fn sync_polling(self: &Rc<Self>) {
+        let needed = self.visible.get() || !self.state.borrow().sessions.is_empty();
+        if needed {
+            if self.poll_timer.borrow().is_some() {
+                return;
+            }
+            let weak = Rc::downgrade(self);
+            let id = glib::timeout_add_local(POLL, move || {
+                let Some(p) = weak.upgrade() else { return glib::ControlFlow::Break };
+                if !p.visible.get() && p.state.borrow().sessions.is_empty() {
+                    p.poll_timer.borrow_mut().take();
+                    return glib::ControlFlow::Break;
+                }
+                p.poll_now();
+                glib::ControlFlow::Continue
+            });
+            *self.poll_timer.borrow_mut() = Some(id);
+        } else if let Some(id) = self.poll_timer.borrow_mut().take() {
+            id.remove();
+        }
     }
 
     /// Re-polls a couple of times after an action (a stream takes a few seconds to appear).
@@ -890,7 +947,7 @@ impl AppsPage {
         }
     }
 
-    fn poll_now(self: &Rc<Self>) {
+    pub(crate) fn poll_now(self: &Rc<Self>) {
         if self.polling.replace(true) {
             return;
         }
@@ -957,6 +1014,7 @@ impl AppsPage {
         self.running.set_visible(!list.is_empty());
         st.sessions = list;
         drop(st);
+        self.sync_polling();
         if let Some(f) = self.on_sessions.borrow().as_ref() {
             f();
         }
