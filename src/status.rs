@@ -3,12 +3,13 @@
 //! wallpaper) and svc 100 `cmd 1018` unread counts. Published as JSON over `control.rs`.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 use tracing::{info, warn};
 
@@ -57,32 +58,43 @@ pub struct PhoneNotification {
 const MAX_NOTIFICATIONS: usize = 30;
 
 pub struct StatusHub {
-    state: Mutex<PhoneStatus>,
+    state: Mutex<(PhoneStatus, Arc<String>)>,
     wallpaper_md5: Mutex<Option<String>>,
-    changes: broadcast::Sender<String>,
+    wallpaper_sha: Mutex<Option<[u8; 32]>>,
+    changes: broadcast::Sender<Arc<String>>,
 }
 
 impl StatusHub {
     pub fn new(paired: bool, pairing_qr: Option<String>) -> Self {
         let state = PhoneStatus { paired, pairing_qr, ..Default::default() };
-        Self { state: Mutex::new(state), wallpaper_md5: Mutex::new(None), changes: broadcast::channel(32).0 }
+        let initial = Arc::new(serde_json::to_string(&state).unwrap_or_default());
+        Self {
+            state: Mutex::new((state, initial)),
+            wallpaper_md5: Mutex::new(None),
+            wallpaper_sha: Mutex::new(None),
+            changes: broadcast::channel(32).0,
+        }
     }
 
-    pub fn snapshot(&self) -> String {
-        serde_json::to_string(&*self.state.lock().unwrap()).unwrap_or_default()
+    pub fn snapshot(&self) -> Arc<String> {
+        self.state.lock().unwrap().1.clone()
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<String> {
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<String>> {
         self.changes.subscribe()
     }
 
     pub fn update(&self, f: impl FnOnce(&mut PhoneStatus)) {
         let json = {
-            let mut s = self.state.lock().unwrap();
-            f(&mut s);
-            serde_json::to_string(&*s).unwrap_or_default()
+            let mut guard = self.state.lock().unwrap();
+            f(&mut guard.0);
+            let encoded = Arc::new(serde_json::to_string(&guard.0).unwrap_or_default());
+            guard.1 = encoded.clone();
+            encoded
         };
-        let _ = self.changes.send(json);
+        if self.changes.receiver_count() > 0 {
+            let _ = self.changes.send(json);
+        }
     }
 
     /// Folds one phone message into the status, if it carries any.
@@ -143,7 +155,7 @@ impl StatusHub {
     }
 
     pub fn notification_service(&self, key: &str) -> Option<i64> {
-        self.state.lock().unwrap().notifications.iter().find(|n| n.key == key).map(|n| n.service)
+        self.state.lock().unwrap().0.notifications.iter().find(|n| n.key == key).map(|n| n.service)
     }
 
     fn save_wallpaper(&self, data: &Value) {
@@ -160,11 +172,17 @@ impl StatusHub {
         };
         let ext = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { "png" } else { "jpg" };
         let path = runtime_dir().join(format!("phone-wallpaper.{ext}"));
+        let sha: [u8; 32] = Sha256::digest(&bytes).into();
+        if self.wallpaper_sha.lock().unwrap().as_ref() == Some(&sha) && path.exists() {
+            *self.wallpaper_md5.lock().unwrap() = md5.map(str::to_owned);
+            return;
+        }
         if let Err(e) = std::fs::write(&path, &bytes) {
             warn!("status: saving wallpaper: {e}");
             return;
         }
         *self.wallpaper_md5.lock().unwrap() = md5.map(str::to_owned);
+        *self.wallpaper_sha.lock().unwrap() = Some(sha);
         info!(bytes = bytes.len(), path = %path.display(), "status: phone wallpaper saved");
         // A changing query string makes QML Image reload the same path.
         let url = format!("{}?{}", path.display(), md5.unwrap_or("x"));
@@ -174,8 +192,12 @@ impl StatusHub {
 
 /// `$XDG_RUNTIME_DIR/smartconnectd/` (private, per-user, cleared on logout).
 pub fn runtime_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let dir = base.join("smartconnectd");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let dir = base.join("smartconnectd");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    })
+    .clone()
 }
