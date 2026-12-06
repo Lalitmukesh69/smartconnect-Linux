@@ -12,7 +12,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -79,8 +79,25 @@ pub fn open(key_b64: &str, frame: &[u8]) -> Result<(Vec<u8>, u8, Vec<u8>)> {
 }
 
 fn cipher(key_b64: &str) -> Result<Aes256Gcm> {
-    let key = B64.decode(key_b64).context("per-pair key is not base64")?;
-    Aes256Gcm::new_from_slice(&key).map_err(|_| anyhow!("per-pair key is {} bytes, need 32", key.len()))
+    let mut buf = [0u8; 64];
+    let len = B64.decode_slice(key_b64.as_bytes(), &mut buf).context("per-pair key is not base64")?;
+    Aes256Gcm::new_from_slice(&buf[..len]).map_err(|_| anyhow!("per-pair key is {len} bytes, need 32"))
+}
+
+fn accept_any_client_config() -> Result<Arc<ClientConfig>> {
+    static CFG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    if let Some(cfg) = CFG.get() {
+        return Ok(cfg.clone());
+    }
+    let built = Arc::new(
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .dangerous()
+            // The phone presents a throwaway self-signed cert; the payload itself is AES-GCM sealed.
+            .with_custom_certificate_verifier(Arc::new(AcceptAny))
+            .with_no_client_auth(),
+    );
+    Ok(CFG.get_or_init(|| built).clone())
 }
 
 /// The `cmd:1` invite: where and how to dial us. The phone checks token, fp, policies and wsPort,
@@ -117,8 +134,9 @@ fn phone_for_nonce(daemon: &Daemon, nonce: &[u8]) -> Option<(String, Vec<String>
 
 pub fn sealed_invite(daemon: &Daemon, key: &str) -> Result<Vec<u8>> {
     let invite = invite_json(&daemon.identity, &daemon.current_token(), &daemon.ips(), daemon.ws_port);
-    let nonce = B64.decode(&daemon.identity.device_id)?;
-    seal(key, &nonce, invite.to_string().as_bytes())
+    let mut nonce = [0u8; 32];
+    let len = B64.decode_slice(daemon.identity.device_id.as_bytes(), &mut nonce)?;
+    seal(key, &nonce[..len], invite.to_string().as_bytes())
 }
 
 /// The phone dialed our `/readyfor/mdns` (Connect button): answer its `cmd:0` trigger with the invite.
@@ -158,26 +176,38 @@ where
 pub async fn dial_phone(daemon: &Daemon, phone_real_id: &str, addr: SocketAddr) -> Result<()> {
     let key = daemon.pairing.lock().unwrap().get(phone_real_id).map(|p| p.key.clone()).context("phone not paired")?;
     let invite = invite_json(&daemon.identity, &daemon.current_token(), &daemon.ips(), daemon.ws_port).to_string();
-    push_invite(addr, &daemon.identity.device_id, &key, &invite).await
+    push_invite_with(addr, &daemon.identity.device_id, &key, &invite, Some(daemon)).await
 }
 
 /// Opens `wss://addr/readyfor/mdns`, sends the sealed invite as one binary frame, then lingers
 /// briefly: the phone answers by dialing our control port, not on this socket.
 pub async fn push_invite(addr: SocketAddr, our_nonce_b64: &str, key: &str, invite: &str) -> Result<()> {
-    let frame = seal(key, &B64.decode(our_nonce_b64)?, invite.as_bytes())?;
+    push_invite_with(addr, our_nonce_b64, key, invite, None).await
+}
+
+pub(crate) async fn push_invite_with(
+    addr: SocketAddr,
+    our_nonce_b64: &str,
+    key: &str,
+    invite: &str,
+    daemon: Option<&Daemon>,
+) -> Result<()> {
+    let mut nonce = [0u8; 32];
+    let nlen = B64.decode_slice(our_nonce_b64.as_bytes(), &mut nonce)?;
+    let frame = seal(key, &nonce[..nlen], invite.as_bytes())?;
     let tcp = timeout(Duration::from_secs(5), TcpStream::connect(addr)).await??;
-    let config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()?
-        .dangerous()
-        // The phone presents a throwaway self-signed cert; the payload itself is AES-GCM sealed.
-        .with_custom_certificate_verifier(Arc::new(AcceptAny))
-        .with_no_client_auth();
-    let tls = TlsConnector::from(Arc::new(config)).connect(ServerName::IpAddress(addr.ip().into()), tcp).await?;
+    let config = accept_any_client_config()?;
+    let tls = TlsConnector::from(config).connect(ServerName::IpAddress(addr.ip().into()), tcp).await?;
     let url = format!("wss://{addr}{MDNS_PATH}");
     let (mut ws, _) = timeout(Duration::from_secs(5), tokio_tungstenite::client_async(url, tls)).await??;
     ws.send(Message::binary(frame)).await?;
     info!(%addr, "mdns: invite pushed to the phone");
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    match daemon {
+        Some(d) => {
+            let _ = d.wait_connected(Duration::from_secs(5)).await;
+        }
+        None => tokio::time::sleep(Duration::from_secs(5)).await,
+    }
     let _ = ws.close(None).await;
     Ok(())
 }
