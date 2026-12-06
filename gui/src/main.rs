@@ -12,6 +12,7 @@ mod lifecycle;
 mod mirror;
 mod palette;
 mod prefs;
+mod settings;
 mod setup;
 mod share;
 mod theme;
@@ -24,7 +25,7 @@ mod window;
 pub use components::*;
 pub use tokens::*;
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -46,69 +47,79 @@ fn main() -> glib::ExitCode {
     }
 
     let app = adw::Application::builder().application_id(APP_ID).build();
-    let ui: Rc<RefCell<Option<Rc<window::Ui>>>> = Rc::default();
-    // Only the first activation honours `--background`; launching the app again always shows it.
-    let first_activation = Rc::new(Cell::new(true));
-
-    app.connect_startup(|_| {
-        theme::apply_theme();
-        gtk::Window::set_default_icon_name(APP_ID);
-        if let Some(display) = gdk::Display::default() {
-            let icon_theme = gtk::IconTheme::for_display(&display);
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(parent) = exe.parent() {
-                    let share_icons = parent.join("../share/icons");
-                    if share_icons.is_dir() {
-                        icon_theme.add_search_path(&share_icons);
+    let theme_ready = Rc::new(Cell::new(false));
+    let ensure_theme: Rc<dyn Fn()> = {
+        let theme_ready = theme_ready.clone();
+        Rc::new(move || {
+            if theme_ready.replace(true) {
+                return;
+            }
+            let startup_prefs = prefs::load();
+            theme::init_theme(theme::ThemeMode::from_str(&startup_prefs.appearance.theme));
+            gtk::Window::set_default_icon_name(APP_ID);
+            if let Some(display) = gdk::Display::default() {
+                let icon_theme = gtk::IconTheme::for_display(&display);
+                if let Ok(exe) = std::env::current_exe() {
+                    if let Some(parent) = exe.parent() {
+                        let share_icons = parent.join("../share/icons");
+                        if share_icons.is_dir() {
+                            icon_theme.add_search_path(&share_icons);
+                        }
                     }
                 }
+                let dev_icons = std::path::Path::new("packaging/icons");
+                if dev_icons.is_dir() {
+                    icon_theme.add_search_path(dev_icons);
+                }
             }
-            let dev_icons = std::path::Path::new("packaging/icons");
-            if dev_icons.is_dir() {
-                icon_theme.add_search_path(dev_icons);
-            }
-        }
-    });
+        })
+    };
+    let controller = window::AppController::new(&app, ensure_theme.clone());
+    // Only the first activation honours `--background`; launching the app again always shows it.
+    let first_activation = Rc::new(Cell::new(true));
+    let setup_handled = Rc::new(Cell::new(false));
 
-    let slot = ui.clone();
-    app.connect_activate(move |app| {
-        let is_first = first_activation.replace(false);
-        // Started from the AppImage file: set it up first (or open the installed copy).
-        if is_first && slot.borrow().is_none() {
-            if setup::installed_same_build() {
-                setup::open_installed_and_quit(app);
-                return;
+    {
+        let ensure_theme = ensure_theme.clone();
+        app.connect_startup(move |_| {
+            if !background {
+                ensure_theme();
             }
-            if let Some((appimage, update)) = setup::pending_install() {
-                let (slot, app_c) = (slot.clone(), app.clone());
-                setup::welcome(app, appimage, update, move || {
-                    let ui = window::Ui::new(&app_c);
-                    ui.start();
-                    ui.present();
-                    *slot.borrow_mut() = Some(ui);
-                });
-                return;
-            }
-        }
-        let mut slot = slot.borrow_mut();
-        let ui = slot.get_or_insert_with(|| {
-            let ui = window::Ui::new(app);
-            ui.start();
-            ui
         });
-        // Stay hidden to the tray only when launched with `--background` on the very first
-        // activation; any later launch (or a normal launch) presents the window.
-        if !(is_first && background) {
-            ui.present();
-        }
-    });
+    }
 
-    let slot = ui.clone();
-    app.connect_shutdown(move |_| {
-        if let Some(ui) = slot.borrow().as_ref() {
-            ui.shutdown();
-        }
-    });
+    {
+        let ctrl = controller.clone();
+        let ensure_theme = ensure_theme.clone();
+        let setup_handled = setup_handled.clone();
+        app.connect_activate(move |app| {
+            let is_first = first_activation.replace(false);
+            // Started from the AppImage file: set it up first (or open the installed copy).
+            if is_first && !setup_handled.get() {
+                if setup::installed_same_build() {
+                    setup::open_installed_and_quit(app);
+                    return;
+                }
+                if let Some((appimage, update)) = setup::pending_install() {
+                    setup_handled.set(true);
+                    ensure_theme();
+                    let ctrl = ctrl.clone();
+                    setup::welcome(app, appimage, update, move || {
+                        ctrl.activate(true);
+                    });
+                    return;
+                }
+            }
+            ctrl.activate(!(is_first && background));
+        });
+    }
+
+    {
+        let ctrl = controller.clone();
+        app.connect_shutdown(move |_| {
+            ctrl.shutdown();
+        });
+    }
 
     app.run_with_args(&forwarded)
 }
