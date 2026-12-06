@@ -77,7 +77,7 @@ async fn handle(daemon: Arc<Daemon>, stream: UnixStream) -> Result<()> {
         }
         let reply = match line.trim() {
             "" => continue,
-            "status" => daemon.status.snapshot(),
+            "status" => daemon.status.snapshot().as_str().to_owned(),
             "subscribe" => {
                 let mut changes = daemon.status.subscribe();
                 wr.write_all(format!("{}\n", daemon.status.snapshot()).as_bytes()).await?;
