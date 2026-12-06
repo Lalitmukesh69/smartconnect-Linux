@@ -8,14 +8,29 @@
 # (`docker volume rm smartconnect-appimage-cache` frees the space). See docs/installation.md.
 set -eu
 
-DOCKER=${DOCKER:-docker}
+DOCKER="${DOCKER:-}"
+if [ -z "$DOCKER" ]; then
+	if command -v docker >/dev/null 2>&1; then
+		DOCKER=docker
+	elif command -v podman >/dev/null 2>&1; then
+		DOCKER=podman
+	else
+		echo "Neither docker nor podman was found." >&2
+		exit 1
+	fi
+fi
 root=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$root/dist"
 
-exec "$DOCKER" run --rm \
+"$DOCKER" run --rm --network=host --security-opt label=disable \
 	-e CI=1 -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
 	-v "$root":/src:ro \
 	-v "$root/dist":/out \
 	-v smartconnect-appimage-cache:/cache \
 	archlinux:latest \
 	sh /src/packaging/appimage/build-in-container.sh
+
+for f in "$root"/dist/*.AppImage; do
+	[ -f "$f" ] || continue
+	(cd "$root/dist" && sha256sum "$(basename "$f")" > "$(basename "$f").sha256")
+done

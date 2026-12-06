@@ -19,6 +19,7 @@ GST_PLUGINS="coreelements app typefindfunctions playback autodetect debug audioc
 	nice dtls srtp sctp opus x264 libav va pipewire pulseaudio opengl waylandsink video4linux2"
 
 echo "==> Packages"
+sed -i "s|^#XferCommand = /usr/bin/curl.*|XferCommand = /usr/bin/curl -4 --retry 3 --retry-delay 2 -sSL -C - -f -o %o %u|" /etc/pacman.conf
 pacman -Syu --noconfirm --needed \
 	base-devel git curl patchelf strace file zsync rustup \
 	gtk4 libadwaita dbus fuse3 openssl \
@@ -59,7 +60,7 @@ ls "$gst_dir"
 
 echo "==> quick-sharun"
 mkdir -p /tools
-curl -fsSL -o /tools/quick-sharun \
+curl -4 -fsSL -o /tools/quick-sharun \
 	"https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/$QUICK_SHARUN_COMMIT/useful-tools/quick-sharun.sh"
 chmod +x /tools/quick-sharun
 
