@@ -60,7 +60,7 @@ flowchart LR
 | `smartconnect-webcam` | `webcam/` | the daemon (`--answer`, phone tile), or the user | Phone camera as a webcam: receives WebRTC video and feeds v4l2loopback or a PipeWire camera node. Single instance (`$XDG_RUNTIME_DIR/smartconnect-webcam.lock`). |
 | `smartconnect-files` | `files/` | the GTK app's *Files* page (`mount`, and `serve` from *Share with the phone*), the Noctalia *Phone files* tile, or the user (`mount`, `list`, `serve`) | The phone's storage as a read-only FUSE mount (NFSv3 over mutual TLS to the phone, after a `cmd=1001` handshake on service 168 through the control socket), and `serve`: a local folder exported read-only to the phone on TCP 2049. Not supervised by the daemon. |
 | `smartconnect-fex` | `fex/` | the user (`fetch-app-icons`, `pull`) | Client for the phone's fex file-transfer server. The same library runs inside the daemon, which downloads the app icons on every service 17 app list. |
-| `smartconnect-gui` | `gui/` | the user | GTK4/libadwaita front-end. |
+| `smartconnect-gui` | `gui/` | the user (or desktop autostart `--background`) | GTK4/libadwaita front-end. In `--background` mode, stays in the tray via lightweight `AppController` until the window opens or Cross Control / Files auto-actions need the full UI; builds `SettingsView` and `AppsPage` tiles lazily and decodes app icons off the main thread. |
 | Noctalia plugin | `noctalia-plugin/` | Noctalia Shell | Bar widget and panel. |
 | Reply window | `desktop/reply.qml` (embedded in the daemon) | the daemon, when Reply is clicked | Quickshell window that sends one `reply` command. |
 
@@ -69,7 +69,7 @@ The daemon also uses these system services:
 | Integration | How |
 |---|---|
 | Desktop notifications | `org.freedesktop.Notifications` on the session bus (zbus): `Notify`, `CloseNotification`, and the `ActionInvoked`/`NotificationClosed` signals. |
-| Clipboard | `wl-paste --type text --watch …` (child process) and `wl-copy`. |
+| Clipboard | Native Wayland `data-control` protocol (`ext_data_control_manager_v1` / `zwlr_data_control_manager_v1`, with Xwayland XFixes and `wl-paste --watch` fallbacks) and `wl-copy`. |
 | mDNS | `avahi-publish -s … _readyformdns._tcp` and `avahi-browse -r -p -k _readyformdns._tcp` (child processes). |
 | Bluetooth LE | BlueZ over D-Bus (`bluer`). It acts as a GATT central for the Connect wake, and as an optional peripheral without `--no-ble`. |
 | PC lock | Noctalia's `qs ipc … lockScreen lock`, `loginctl lock-session <graphical session>` or `--lock-command`, then polling `loginctl show-session <id> -p LockedHint`; a desktop notification when nothing locked. |
@@ -83,15 +83,15 @@ starts these tasks:
 | Task | Module | Job |
 |---|---|---|
 | TLS listener | `server.rs` | Accepts TCP on `--port`, does the TLS handshake (15 s limit) and the WebSocket upgrade. It routes `/readyfor/mdns` to discovery and every other `/readyfor/…` path to a session. |
-| Invite loop | `server.rs` | Keeps a valid pairing token. It renders a fresh QR (terminal + SVG) whenever the token expires. |
-| Control socket | `control.rs` | Serves `smartconnectd.sock`, one task per client. Also starts the SMS collector (`sms.rs`). |
+| Invite loop | `server.rs` | Keeps a valid pairing token on demand (`Notify`-woken on expiry / connect) and renders a fresh QR when needed. |
+| Control socket | `control.rs` | Serves `smartconnectd.sock`, one task per client (sharing cached `Arc<String>` status snapshots). Also starts the SMS collector (`sms.rs`). |
 | mDNS advertiser and watcher | `discovery.rs` | Publishes `_readyformdns._tcp`. It remembers paired phones' adverts and dials them back when allowed. |
-| Clipboard watcher | `clipboard.rs` | Follows the Wayland clipboard. Only runs when `WAYLAND_DISPLAY` is set. |
+| Clipboard watcher | `clipboard.rs` | Follows the clipboard natively via Wayland `data-control` (falling back to Xwayland XFixes or `wl-paste --watch`). Only runs when `WAYLAND_DISPLAY` or `DISPLAY` is set. |
 | PC lock, Hotspot | `pc_lock.rs`, `hotspot.rs` | React to their services' messages from the phone. |
-| Helpers | `helpers.rs` | Supervise the stream host, and start Cross Control, the phone display or the webcam helper when the phone asks. |
+| Helpers | `helpers.rs` | Event-driven supervision (via `watch` session state) for the stream host, and starts Cross Control, the phone display or the webcam helper when the phone asks. |
 | Notifier | `notifications.rs` | Shows phone notifications and forwards clicks back to the phone. |
 | Auto-reconnect | `reconnect.rs` (started from `server.rs`) | Runs only while reconnecting, one loop at a time: backoff, a TCP presence probe of the phone every 30 s, early retries on a nudge. |
-| System watcher | `reconnect.rs` | Every 5 s: detects a resume from suspend (boot-time vs monotonic clock) and LAN address changes; updates the invite addresses and nudges the reconnect loop. |
+| System watcher | `reconnect.rs` | `NETLINK_ROUTE` (`RTMGRP_IPV4_IFADDR`) interface-address change listener plus a 30 s suspend check; updates the invite addresses and nudges the reconnect loop. |
 | Bluetooth adapter watcher | `ble_connect.rs` | Read-only: nudges the reconnect loop when the adapter is powered on. Not started with `--no-ble-wake`. |
 
 The shared state lives in `Daemon`: identity, pairing store, current invite, `StatusHub`, and these
@@ -300,7 +300,7 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-  WP["wl-paste --watch<br/>(GNOME: Xwayland XFixes watcher)"] --> LC["LocalClipboard<br/>drops sensitive copies and echoes"]
+  WP["Native Wayland data-control<br/>(fallback: Xwayland XFixes / wl-paste)"] --> LC["LocalClipboard<br/>drops sensitive copies and echoes"]
   LC --> SL["session loop"]
   SL -->|"service 9 UPDATE_NOTIFY<br/>(after NEGO/CONFIRM)"| PH["phone"]
   PH -->|"service 9 UPDATE_NOTIFY"| SL2["session loop"]

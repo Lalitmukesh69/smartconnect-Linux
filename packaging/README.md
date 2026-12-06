@@ -11,10 +11,11 @@ and the Noctalia (Quickshell) panel plugin. `install.sh` copies this file to
 | `install.sh`, `uninstall.sh` (+ `common.sh`) | Per-user install from the checkout |
 | `systemd/smartconnectd.service` | The user unit |
 | `appimage/make-appimage.sh` (+ `build-in-container.sh`, `AppRun.sh`) | Builds the AppImage in an Arch container (see docs/installation.md#appimage) |
-| `flatpak/make-flatpak.sh` (+ `dev.smartconnect.Linux.json`, `dev.smartconnect.Linux.metainfo.xml`) | Builds the standalone Flatpak bundle (.flatpak) and ostree repo (see docs/installation.md#flatpak) |
+| `flatpak/make-flatpak.sh` (+ `dev.smartconnect.Linux.json`, `dev.smartconnect.Linux.metainfo.xml`, `Containerfile`) | Builds the standalone Flatpak bundle (.flatpak) on GNOME 50 with bundled `wl-clipboard`, `avahi` tools, and `xkbcli` (see docs/installation.md#flatpak) |
 | `dev.smartconnect.Display.desktop` | Hidden entry that lets KDE Plasma's KWin trust `smartconnect-display` |
 | `dev.smartconnect.Linux.desktop`, `dev.smartconnect.Linux.svg`, `icons/` | GTK app launcher and multi-resolution icons (named after the app ID) |
-| `arch/PKGBUILD` | Arch Linux package built from the checkout |
+| `arch/PKGBUILD`, `arch/make-arch.sh`, `arch/aur/` | Arch Linux local `PKGBUILD`, container `.pkg.tar.zst`/`.SRCINFO` builder, and AUR packages (`smartconnect-linux`, `smartconnect-linux-git`) |
+| `rpm/make-rpm.sh` (+ `rpm/smartconnect-linux.spec`) | Builds Fedora/openSUSE `.rpm` and offline-vendored COPR `.src.rpm` packages into `dist/` (see docs/installation.md#rpm-package-fedora-and-opensuse) |
 
 ## Prerequisites
 
@@ -48,7 +49,7 @@ settings are kept. Remove everything with `./packaging/uninstall.sh` (same `--pr
 `--purge` also deletes pairings, identity, preferences and caches; `--dry-run` lists what would go).
 
 Arch Linux: `cd packaging/arch && makepkg -si` builds a package from this checkout instead (binaries
-in `/usr/bin`, the plugin in `/usr/share/smartconnect-linux/` for each user to copy).
+in `/usr/bin`, the plugin in `/usr/share/smartconnect-linux/` for each user to copy). `./packaging/arch/make-arch.sh --srcinfo-only` regenerates `.SRCINFO` metadata in `packaging/arch/aur/` inside an Arch container without running a full build.
 
 ## How the programs find each other
 
