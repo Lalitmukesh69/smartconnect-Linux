@@ -1025,7 +1025,7 @@ QtObject {
   property Timer reconnectTimer: Timer {
     interval: 3000
     repeat: true
-    running: true
+    running: !root.daemonAvailable || !root.commandAvailable
     onTriggered: {
       if (!root.daemonAvailable) root.redialStatus();
       if (!root.commandAvailable) root.redialCommand();
