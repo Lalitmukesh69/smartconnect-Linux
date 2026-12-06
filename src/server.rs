@@ -60,7 +60,9 @@ pub struct Daemon {
     /// The PC's Bluetooth MAC to advertise in the QR's `bleAddress` (None if BLE is off).
     pub ble_address: Option<String>,
     pub clipboard: Arc<LocalClipboard>,
+    invite_notify: tokio::sync::Notify,
     active_sessions: AtomicUsize,
+    connected_tx: tokio::sync::watch::Sender<bool>,
     /// Last seen `/readyfor/mdns` endpoint per paired phone (from its mDNS advert).
     phone_mdns: Mutex<HashMap<String, SocketAddr>>,
     endpoints_path: PathBuf,
@@ -121,7 +123,9 @@ impl Daemon {
             session_dir,
             ble_address,
             clipboard: LocalClipboard::new(),
+            invite_notify: tokio::sync::Notify::new(),
             active_sessions: AtomicUsize::new(0),
+            connected_tx: tokio::sync::watch::channel(false).0,
             phone_mdns: Mutex::new(endpoints),
             endpoints_path,
             user_disconnected: std::sync::atomic::AtomicBool::new(false),
@@ -150,7 +154,7 @@ impl Daemon {
     /// token; the TTL here is configurable because only the PC enforces it.
     pub async fn invite_loop(self: Arc<Self>) {
         loop {
-            {
+            let next_expiry = {
                 let mut slot = self.invite.lock().unwrap();
                 let idle = self.active_sessions.load(Ordering::SeqCst) == 0;
                 let needs_new = match slot.as_ref() {
@@ -164,8 +168,17 @@ impl Daemon {
                     }
                     *slot = Some(inv);
                 }
+                slot.as_ref().map(|inv| inv.expires.saturating_duration_since(Instant::now()))
+            };
+            match next_expiry {
+                Some(wait) => {
+                    tokio::select! {
+                        _ = tokio::time::sleep(wait) => {}
+                        _ = self.invite_notify.notified() => {}
+                    }
+                }
+                None => self.invite_notify.notified().await,
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
 
@@ -185,6 +198,25 @@ impl Daemon {
     /// Whether any phone currently holds a control session.
     pub fn is_connected(&self) -> bool {
         self.active_sessions.load(Ordering::SeqCst) > 0
+    }
+
+    /// Waits without polling until at least one phone session is active.
+    pub(crate) async fn wait_until_connected(&self) {
+        if self.is_connected() {
+            return;
+        }
+        let mut rx = self.connected_tx.subscribe();
+        let _ = rx.wait_for(|&c| c).await;
+    }
+
+    /// Waits up to `max_wait` for a phone session to become active; returns current state.
+    pub(crate) async fn wait_connected(&self, max_wait: Duration) -> bool {
+        if self.is_connected() {
+            return true;
+        }
+        let mut rx = self.connected_tx.subscribe();
+        let _ = tokio::time::timeout(max_wait, rx.wait_for(|&c| c)).await;
+        self.is_connected()
     }
 
     /// Whether the daemon may reconnect on its own: not connected, and the user didn't disconnect.
@@ -252,6 +284,7 @@ impl Daemon {
         drop(cur);
         if !self.is_connected() {
             *self.invite.lock().unwrap() = None;
+            self.invite_notify.notify_one();
         }
         true
     }
@@ -284,6 +317,7 @@ impl Daemon {
         let inv = Invite::new(self.ws_port, self.ips(), self.token_ttl);
         self.show_qr(&inv)?;
         *self.invite.lock().unwrap() = Some(inv);
+        self.invite_notify.notify_one();
         let path = self.qr.svg_path.display().to_string();
         self.status.update(|s| s.pairing_qr = Some(path.clone()));
         Ok(path)
@@ -314,6 +348,7 @@ impl Daemon {
         let fresh = matches!(slot.as_ref(), Some(inv) if inv.expires > Instant::now() + Duration::from_secs(60));
         if !fresh {
             *slot = Some(Invite::new(self.ws_port, self.ips(), self.token_ttl.max(Duration::from_secs(120))));
+            self.invite_notify.notify_one();
         }
         slot.as_ref().unwrap().token.clone()
     }
@@ -484,16 +519,18 @@ async fn handle(daemon: Arc<Daemon>, acceptor: TlsAcceptor, tcp: TcpStream, peer
         "serviceVersions": proto::service_versions(),
     });
     let out = serde_json::to_string(&WsMsg::outgoing(&id.device_id, SERVICE_MANAGER, reply))?;
-    tx.send(Message::text(out.clone())).await?;
     log.record("out", &out);
+    tx.send(Message::text(out)).await?;
     info!(%peer, phone = %hello_msg.device_id, "phone verified; session log: {}", log.describe());
     // The phone only draws a feature tile when the service is also in this svc 25 `cap` map.
     let status = daemon.device_status();
     let out = serde_json::to_string(&WsMsg::outgoing(&id.device_id, proto::SERVICE_DEVICE_STATUS, status))?;
-    tx.send(Message::text(out.clone())).await?;
     log.record("out", &out);
+    tx.send(Message::text(out)).await?;
 
-    daemon.active_sessions.fetch_add(1, Ordering::SeqCst);
+    if daemon.active_sessions.fetch_add(1, Ordering::SeqCst) == 0 {
+        let _ = daemon.connected_tx.send(true);
+    }
     let name = hello.device_name.map(str::to_owned);
     daemon.status.update(|s| {
         s.connected = true;
@@ -508,6 +545,8 @@ async fn handle(daemon: Arc<Daemon>, acceptor: TlsAcceptor, tcp: TcpStream, peer
     daemon.phone_said_bye.store(false, Ordering::SeqCst);
     let result = session_loop(&mut tx, &mut rx, &mut log, peer, &daemon, &stable_id).await;
     if daemon.active_sessions.fetch_sub(1, Ordering::SeqCst) == 1 {
+        let _ = daemon.connected_tx.send(false);
+        daemon.invite_notify.notify_one();
         daemon.status.update(|s| s.connected = false);
         if daemon.phone_said_bye.load(Ordering::SeqCst) {
             // svc 0 cmd 6: the user tapped Disconnect on the phone.
@@ -552,40 +591,45 @@ where
             msg = rx.next() => match heard(&mut last_heard, msg) {
                 Some(Ok(Message::Text(t))) => {
                     log.record("in", &t);
-                    info!(%peer, "{}", summarize(&t));
-                    if let Ok(msg) = serde_json::from_str::<WsMsg>(&t) {
-                        if msg.service_id == SERVICE_MANAGER && msg.data.as_ref().and_then(|d| d.get("cmd")).and_then(Value::as_i64) == Some(6) {
-                            daemon.phone_said_bye.store(true, Ordering::SeqCst);
-                        }
-                        if let Some(d) = msg.data.as_ref() {
-                            let _ = daemon.from_phone.send((msg.service_id, d.clone()));
-                            daemon.status.apply(msg.service_id, d);
-                            if msg.service_id == crate::app_icons::SERVICE_APP_LIST {
-                                crate::app_icons::on_app_list(peer.ip().to_canonical(), d);
+                    match serde_json::from_str::<WsMsg>(&t) {
+                        Ok(msg) => {
+                            info!(%peer, "{}", summarize_parsed(&msg, t.len()));
+                            if msg.service_id == SERVICE_MANAGER && msg.data.as_ref().and_then(|d| d.get("cmd")).and_then(Value::as_i64) == Some(6) {
+                                daemon.phone_said_bye.store(true, Ordering::SeqCst);
                             }
-                            if msg.service_id == clipboard::SERVICE_FILE_EX {
-                                clipboard::on_file_ex(peer.ip().to_canonical(), d, daemon.clipboard.clone());
-                            }
-                            if matches!(msg.service_id, notifications::SERVICE_NOTIFY | notifications::SERVICE_NOTIFY_WIDGET) {
-                                if let Some(n) = daemon.notifier.get() {
-                                    n.handle(msg.service_id, d).await;
+                            if let Some(d) = msg.data.as_ref() {
+                                if daemon.from_phone.receiver_count() > 0 {
+                                    let _ = daemon.from_phone.send((msg.service_id, d.clone()));
                                 }
-                                continue;
+                                daemon.status.apply(msg.service_id, d);
+                                if msg.service_id == crate::app_icons::SERVICE_APP_LIST {
+                                    crate::app_icons::on_app_list(peer.ip().to_canonical(), d);
+                                }
+                                if msg.service_id == clipboard::SERVICE_FILE_EX {
+                                    clipboard::on_file_ex(peer.ip().to_canonical(), d, daemon.clipboard.clone());
+                                }
+                                if matches!(msg.service_id, notifications::SERVICE_NOTIFY | notifications::SERVICE_NOTIFY_WIDGET) {
+                                    if let Some(n) = daemon.notifier.get() {
+                                        n.handle(msg.service_id, d).await;
+                                    }
+                                    continue;
+                                }
+                            }
+                            let resp = match (msg.service_id, msg.data.as_ref()) {
+                                (SERVICE_MANAGER, Some(d)) if d.get("cmd").and_then(Value::as_i64) == Some(1) => {
+                                    key_exchanged = true;
+                                    exchange_key(daemon, phone_id, d, true).map(|d| WsMsg::outgoing(device_id, SERVICE_MANAGER, d))
+                                }
+                                (clipboard::SERVICE_CLIPBOARD, Some(d)) => clip
+                                    .handle(d, clipboard)
+                                    .map(|(svc, d)| WsMsg::outgoing(device_id, svc, d)),
+                                _ => respond(&msg, device_id),
+                            };
+                            if let Some(resp) = resp {
+                                send(tx, log, peer, &resp).await?;
                             }
                         }
-                        let resp = match (msg.service_id, msg.data.as_ref()) {
-                            (SERVICE_MANAGER, Some(d)) if d.get("cmd").and_then(Value::as_i64) == Some(1) => {
-                                key_exchanged = true;
-                                exchange_key(daemon, phone_id, d, true).map(|d| WsMsg::outgoing(device_id, SERVICE_MANAGER, d))
-                            }
-                            (clipboard::SERVICE_CLIPBOARD, Some(d)) => clip
-                                .handle(d, clipboard)
-                                .map(|(svc, d)| WsMsg::outgoing(device_id, svc, d)),
-                            _ => respond(&msg, device_id),
-                        };
-                        if let Some(resp) = resp {
-                            send(tx, log, peer, &resp).await?;
-                        }
+                        Err(_) => info!(%peer, "unparsed frame ({} bytes)", t.len()),
                     }
                 }
                 Some(Ok(Message::Binary(b))) => {
@@ -652,8 +696,8 @@ where
     S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
     let out = serde_json::to_string(msg)?;
-    tx.send(Message::text(out.clone())).await?;
     log.record("out", &out);
+    tx.send(Message::text(out)).await?;
     let data = msg.data.as_ref();
     let cmd = data.and_then(|d| d.get("cmd").or_else(|| d.get("msgId"))).map(ToString::to_string).unwrap_or_default();
     info!(%peer, "-> svc {} cmd {}", msg.service_id, cmd);
@@ -753,19 +797,15 @@ fn respond(msg: &WsMsg, device_id: &str) -> Option<WsMsg> {
 
 /// One console line per inbound frame: service id plus whichever command field the
 /// payload uses (`cmd` for most services, `msgId` inside clipboard data).
-fn summarize(text: &str) -> String {
-    let Ok(msg) = serde_json::from_str::<WsMsg>(text) else {
-        return format!("unparsed frame ({} bytes)", text.len());
-    };
+fn summarize_parsed(msg: &WsMsg, len: usize) -> String {
     let data = msg.data.as_ref();
     let field = |k: &str| data.and_then(|d| d.get(k)).map(|v| v.to_string()).unwrap_or_else(|| "-".into());
     format!(
-        "<- svc {} (src {}) cmd {} data.msgId {} ({} bytes)",
+        "<- svc {} (src {}) cmd {} data.msgId {} ({len} bytes)",
         msg.service_id,
         msg.src_service_id,
         field("cmd"),
         field("msgId"),
-        text.len()
     )
 }
 
