@@ -2,7 +2,7 @@
 //! workspace header, Phone / Apps / Display / Files / Notifications views, `Ctrl+K` Command Palette,
 //! and Endpoint Telemetry sheet, driven by `smartconnectd` status events.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::{Rc, Weak};
@@ -21,8 +21,9 @@ use crate::icons::{self, IconSlot, Query};
 use crate::lastdevice::{self, LastDevice};
 use crate::lifecycle::{self, Daemon};
 use crate::mirror::{Exit, Mirror};
-use crate::palette::{self, CommandEntry};
+use crate::palette::{self, CommandEntry, InlineCommandPalette};
 use crate::prefs;
+use crate::settings::{SettingsCallbacks, SettingsView};
 use crate::theme::{
     format_display_path, overline, set_dot_online, status_dot, IconKind, ModernIcon,
 };
@@ -146,15 +147,21 @@ fn format_connect_error(err: &str) -> String {
 pub struct Ui {
     window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
-    sidebar_box: gtk::Box,
+    sidebar_stack: gtk::Stack,
+    content_stack: gtk::Stack,
     sidebar_toggle: gtk::Button,
     root: gtk::Stack,
     /// Label under the spinner on the "connecting" page ("Connecting…" / "Starting smartconnectd…").
     connecting_label: gtk::Label,
-    /// The five-view stack (phone, apps, display, files, notifications).
+    /// The views stack (phone, apps, display, webcam, files, notifications).
     views: gtk::Stack,
     sidebar: SidebarNav,
+    settings: RefCell<Option<Rc<SettingsView>>>,
+    has_tray: Cell<bool>,
+    weak_ui: Rc<RefCell<Weak<Self>>>,
+    narrow_bp_active: Cell<bool>,
     header: TopHeader,
+    command_palette: Rc<InlineCommandPalette>,
     /// The "service isn't running" page (with the last device and a Start button).
     down: DownPage,
     phone: PhonePage,
@@ -166,9 +173,9 @@ pub struct Ui {
     cross: Rc<CrossControlPage>,
     files: Rc<FilesPage>,
     /// The system-tray item, when the desktop has a StatusNotifierHost.
-    tray: RefCell<Option<tray::Tray>>,
+    tray: Rc<RefCell<Option<tray::Tray>>>,
     /// Tracks how the daemon is running, so Quit stops the right thing.
-    daemon_ctl: RefCell<Daemon>,
+    daemon_ctl: Rc<RefCell<Daemon>>,
     state: RefCell<State>,
 }
 
@@ -220,6 +227,9 @@ enum PhoneState {
 struct DeviceMenu {
     button: gtk::MenuButton,
     popover: gtk::Popover,
+    content: gtk::Box,
+    text_col: gtk::Box,
+    arrow: ModernIcon,
     dot: gtk::Box,
     label: gtk::Label,
     sub_label: gtk::Label,
@@ -236,12 +246,17 @@ struct DeviceMenu {
     connect: gtk::Button,
 }
 
-/// Fixed 280px Apple Pro Monochrome left sidebar.
+/// Left workspace sidebar supporting expanded (240px) and compact (64px) modes.
 struct SidebarNav {
     root: gtk::Box,
+    brand_box: gtk::Box,
+    brand_title: gtk::Label,
+    top_col: gtk::Box,
+    compact: Cell<bool>,
     cmd_trigger: gtk::Button,
     device: DeviceMenu,
     nav_buttons: Vec<(&'static str, gtk::Button)>,
+    nav_rows: Vec<(gtk::Box, gtk::Label, gtk::Box)>,
     nav_icons: Vec<ModernIcon>,
     apps_badge: gtk::Label,
     notif_badge: gtk::Label,
@@ -254,18 +269,21 @@ struct SidebarNav {
     foot_cta: gtk::Button,
     foot_cta_spinner: adw::Spinner,
     foot_cta_dot: gtk::Box,
+    foot_cta_compact_icon: ModernIcon,
     foot_cta_label: gtk::Label,
     foot_cta_error: gtk::Label,
 }
 
-/// Sticky 56px workspace header bar with breadcrumb, status pill, Quick Command trigger, Developer, Telemetry and CTA.
+/// Sticky 56px workspace header bar with inline search bar (`Ctrl+K`) and menu controls.
 struct TopHeader {
     crumb_device: gtk::Label,
     crumb_view: gtk::Label,
     status_pill: gtk::Label,
-    quick_cmd: gtk::Button,
-    quick_lbl: gtk::Label,
+    quick_box: gtk::Box,
+    quick_entry: gtk::Entry,
     kbd_chip: gtk::Label,
+    hint_wrap: gtk::Box,
+    quick_clear: gtk::Button,
     developer: gtk::Button,
     telemetry: gtk::Button,
     connect: gtk::Button,
@@ -406,7 +424,7 @@ fn wallpaper_thumb(w: i32, h: i32) -> (gtk::Widget, gtk::Picture, gtk::Stack) {
         .css_classes(["wallpaper"])
         .overflow(gtk::Overflow::Hidden)
         .build();
-    let placeholder_icon = ModernIcon::new(IconKind::Smartphone, 24);
+    let placeholder_icon = ModernIcon::new(IconKind::Smartphone, 20);
     let placeholder = gtk::Box::builder()
         .width_request(w)
         .height_request(h)
@@ -469,7 +487,7 @@ fn menu_item(label: &str) -> gtk::Button {
 
 fn pop_action_item(label: &str, icon: IconKind) -> gtk::Button {
     let l = gtk::Label::builder().label(label).xalign(0.0).hexpand(true).build();
-    let img = ModernIcon::new(icon, 14);
+    let img = ModernIcon::new(icon, 16);
     img.add_css_class("sc-muted");
     let row = gtk::Box::builder().spacing(8).build();
     row.append(&l);
@@ -486,7 +504,7 @@ fn build_app_menu() -> gio::Menu {
     let app_sec = gio::Menu::new();
     app_sec.append(Some("Endpoint Telemetry"), Some("win.telemetry"));
     app_sec.append(Some("Check for Updates…"), Some("win.check-updates"));
-    app_sec.append(Some("Preferences"), Some("win.preferences"));
+    app_sec.append(Some("Settings"), Some("win.preferences"));
     app_sec.append(Some("Keyboard Shortcuts"), Some("win.shortcuts"));
     app_sec.append(Some("About Developer"), Some("win.developer"));
     app_sec.append(Some("About Smart Connect"), Some("win.about"));
@@ -507,23 +525,6 @@ fn count_cached_icons(dir: &Path) -> usize {
         .filter_map(Result::ok)
         .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("png") && e.path().is_file())
         .count()
-}
-
-fn clear_cached_icons(dir: &Path) -> std::io::Result<usize> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(e) => return Err(e),
-    };
-    let mut removed = 0;
-    for entry in entries.filter_map(Result::ok) {
-        let p = entry.path();
-        if p.extension().and_then(|s| s.to_str()) == Some("png") && p.is_file() {
-            std::fs::remove_file(&p)?;
-            removed += 1;
-        }
-    }
-    Ok(removed)
 }
 
 impl DeviceMenu {
@@ -579,19 +580,19 @@ impl DeviceMenu {
         content.append(arrow.widget());
 
         // Popover contents
-        let over = overline("Paired Endpoint");
+        let over = overline("Paired endpoint");
         over.set_margin_start(8);
         over.set_margin_end(8);
         over.set_margin_top(4);
         over.set_margin_bottom(2);
 
-        let pop_phone_ic = ModernIcon::new(IconKind::Smartphone, 14);
+        let pop_phone_ic = ModernIcon::new(IconKind::Smartphone, 16);
         let pop_active_name = gtk::Label::builder()
             .xalign(0.0)
             .hexpand(true)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
-        let pop_active_check = ModernIcon::new(IconKind::Check, 14);
+        let pop_active_check = ModernIcon::new(IconKind::Check, 16);
         let active_row = gtk::Box::builder().spacing(8).build();
         active_row.append(pop_phone_ic.widget());
         active_row.append(&pop_active_name);
@@ -610,7 +611,7 @@ impl DeviceMenu {
         let rename = pop_action_item("Rename Device…", IconKind::Edit);
         let telemetry = pop_action_item("System Telemetry…", IconKind::Activity);
         let pair = pop_action_item("Pair new phone…", IconKind::Plus);
-        let prefs = pop_action_item("Preferences…", IconKind::Settings);
+        let prefs = pop_action_item("Settings…", IconKind::Settings);
         let developer = pop_action_item("About Developer…", IconKind::User);
         let connect = menu_item("Disconnect");
 
@@ -648,6 +649,9 @@ impl DeviceMenu {
         Self {
             button,
             popover,
+            content,
+            text_col,
+            arrow,
             dot,
             label,
             sub_label,
@@ -663,6 +667,13 @@ impl DeviceMenu {
             connect,
         }
     }
+
+    fn set_compact(&self, compact: bool) {
+        self.text_col.set_visible(!compact);
+        self.arrow.widget().set_visible(!compact);
+        self.content.set_spacing(if compact { 0 } else { space::S3 });
+        self.content.set_halign(if compact { gtk::Align::Center } else { gtk::Align::Fill });
+    }
 }
 
 impl SidebarNav {
@@ -672,8 +683,12 @@ impl SidebarNav {
         shortcut: &str,
         tooltip: &str,
         count: Option<gtk::Label>,
-    ) -> (gtk::Button, ModernIcon) {
+    ) -> (gtk::Button, ModernIcon, gtk::Box, gtk::Label, gtk::Box) {
         let icon = ModernIcon::new(kind, crate::tokens::ICON_SIZE_NAV);
+        icon.widget().set_hexpand(true);
+        icon.widget().set_vexpand(true);
+        icon.widget().set_halign(gtk::Align::Center);
+        icon.widget().set_valign(gtk::Align::Center);
         let icon_box = gtk::Box::builder()
             .width_request(24)
             .height_request(24)
@@ -711,24 +726,24 @@ impl SidebarNav {
         let btn = gtk::Button::builder()
             .css_classes(["sc-nav-item"])
             .child(&row)
-            .height_request(space::HEIGHT_BTN_DEFAULT)
+            .height_request(crate::tokens::HEIGHT_NAV_ITEM)
             .tooltip_text(tooltip)
             .hexpand(true)
             .build();
-        (btn, icon)
+        (btn, icon, row, title_lbl, right_box)
     }
 
     fn build() -> Self {
-        // Top 56px app mark + Smart Connect for Linux title (Same horizontal line)
-        let brand_logo = crate::theme::brand_logo_widget(20);
+        // Top 56px monochrome wide app mark + Smart Connect headline
+        let brand_logo = crate::theme::brand_logo_widget(22);
         brand_logo.set_valign(gtk::Align::Center);
         brand_logo.set_halign(gtk::Align::Center);
 
         let brand_title = gtk::Label::builder()
-            .label("Smart Connect for Linux")
+            .label("Smart Connect")
             .xalign(0.0)
             .valign(gtk::Align::Center)
-            .css_classes(["heading", "sc-brand-title"])
+            .css_classes(["sc-brand-title"])
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .single_line_mode(true)
             .build();
@@ -738,7 +753,7 @@ impl SidebarNav {
             .spacing(space::S2)
             .hexpand(true)
             .valign(gtk::Align::Center)
-            .margin_start(space::S1)
+            .margin_start(0)
             .build();
         brand_box.append(&brand_logo);
         brand_box.append(&brand_title);
@@ -761,37 +776,37 @@ impl SidebarNav {
         let apps_badge = gtk::Label::builder().css_classes(["sc-nav-count"]).visible(false).build();
         let notif_badge = gtk::Label::builder().css_classes(["sc-nav-count"]).visible(false).build();
 
-        let (btn_phone, ic_phone) =
+        let (btn_phone, ic_phone, row_phone, lbl_phone, right_phone) =
             Self::nav_button(IconKind::Smartphone, "Phone", "^1", "Phone · Ctrl+1", None);
-        let (btn_apps, ic_apps) = Self::nav_button(
+        let (btn_apps, ic_apps, row_apps, lbl_apps, right_apps) = Self::nav_button(
             IconKind::AppsGrid,
             "Apps",
             "^2",
             "Apps · Ctrl+2",
             Some(apps_badge.clone()),
         );
-        let (btn_display, ic_display) = Self::nav_button(
+        let (btn_display, ic_display, row_display, lbl_display, right_display) = Self::nav_button(
             IconKind::Monitor,
             "Display",
             "^3",
             "Display · Ctrl+3",
             None,
         );
-        let (btn_webcam, ic_webcam) = Self::nav_button(
+        let (btn_webcam, ic_webcam, row_webcam, lbl_webcam, right_webcam) = Self::nav_button(
             IconKind::Camera,
             "Webcam",
             "^6",
             "Webcam · Ctrl+6",
             None,
         );
-        let (btn_files, ic_files) = Self::nav_button(
+        let (btn_files, ic_files, row_files, lbl_files, right_files) = Self::nav_button(
             IconKind::Folder,
             "Files",
             "^4",
             "Files · Ctrl+4",
             None,
         );
-        let (btn_notifs, ic_notifs) = Self::nav_button(
+        let (btn_notifs, ic_notifs, row_notifs, lbl_notifs, right_notifs) = Self::nav_button(
             IconKind::Bell,
             "Notifications",
             "^5",
@@ -818,10 +833,10 @@ impl SidebarNav {
         let top_col = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(0)
-            .margin_top(space::S3)
-            .margin_bottom(space::S3)
-            .margin_start(space::S3)
-            .margin_end(space::S3)
+            .margin_top(space::S4)
+            .margin_bottom(space::S4)
+            .margin_start(space::S4)
+            .margin_end(space::S4)
             .vexpand(true)
             .build();
         top_col.append(&nav_scroll);
@@ -841,10 +856,13 @@ impl SidebarNav {
         let foot_cta_spinner = adw::Spinner::builder().visible(false).build();
         let foot_cta_dot = status_dot(8, false);
         foot_cta_dot.set_visible(false);
+        let foot_cta_compact_icon = ModernIcon::new(IconKind::Smartphone, 16);
+        foot_cta_compact_icon.widget().set_visible(false);
         let foot_cta_label = gtk::Label::builder().label("Connect").build();
         let foot_cta_inner = gtk::Box::builder().spacing(space::S2).halign(gtk::Align::Center).build();
         foot_cta_inner.append(&foot_cta_spinner);
         foot_cta_inner.append(&foot_cta_dot);
+        foot_cta_inner.append(foot_cta_compact_icon.widget());
         foot_cta_inner.append(&foot_cta_label);
         let foot_cta = gtk::Button::builder()
             .child(&foot_cta_inner)
@@ -878,6 +896,10 @@ impl SidebarNav {
 
         Self {
             root,
+            brand_box,
+            brand_title,
+            top_col,
+            compact: Cell::new(false),
             cmd_trigger,
             device,
             nav_buttons: vec![
@@ -888,20 +910,95 @@ impl SidebarNav {
                 ("files", btn_files),
                 ("notifications", btn_notifs),
             ],
+            nav_rows: vec![
+                (row_phone, lbl_phone, right_phone),
+                (row_apps, lbl_apps, right_apps),
+                (row_display, lbl_display, right_display),
+                (row_webcam, lbl_webcam, right_webcam),
+                (row_files, lbl_files, right_files),
+                (row_notifs, lbl_notifs, right_notifs),
+            ],
             nav_icons: vec![ic_phone, ic_apps, ic_display, ic_webcam, ic_files, ic_notifs],
             apps_badge,
             notif_badge,
-            foot_bat_icon: ModernIcon::new(IconKind::Battery { pct: None, charging: false }, 14),
+            foot_bat_icon: ModernIcon::new(IconKind::Battery { pct: None, charging: false }, 16),
             foot_bat_val: gtk::Label::new(None),
-            foot_wifi_icon: ModernIcon::new(IconKind::WifiOff, 14),
+            foot_wifi_icon: ModernIcon::new(IconKind::WifiOff, 16),
             foot_wifi_val: gtk::Label::new(None),
-            foot_bt_icon: ModernIcon::new(IconKind::Bluetooth { on: false }, 14),
+            foot_bt_icon: ModernIcon::new(IconKind::Bluetooth { on: false }, 16),
             foot_bt_val: gtk::Label::new(None),
             foot_cta,
             foot_cta_spinner,
             foot_cta_dot,
+            foot_cta_compact_icon,
             foot_cta_label,
             foot_cta_error,
+        }
+    }
+
+    fn is_compact(&self) -> bool {
+        self.compact.get()
+    }
+
+    fn set_compact(&self, compact: bool) {
+        self.compact.set(compact);
+        if compact {
+            self.root.add_css_class("collapsed");
+            self.root.set_size_request(crate::tokens::WIDTH_SIDEBAR_COLLAPSED, -1);
+            self.top_col.set_margin_start(space::S3);
+            self.top_col.set_margin_end(space::S3);
+            self.foot_cta_error.set_visible(false);
+        } else {
+            self.root.remove_css_class("collapsed");
+            self.root.set_size_request(crate::tokens::WIDTH_SIDEBAR, -1);
+            self.top_col.set_margin_start(space::S4);
+            self.top_col.set_margin_end(space::S4);
+        }
+        self.brand_title.set_visible(!compact);
+        self.brand_box.set_spacing(if compact { 0 } else { space::S2 });
+        self.brand_box.set_margin_start(0);
+        self.brand_box.set_halign(if compact { gtk::Align::Center } else { gtk::Align::Fill });
+        self.device.set_compact(compact);
+        for ((_, btn), (row, title_lbl, right_box)) in self.nav_buttons.iter().zip(&self.nav_rows) {
+            if compact {
+                btn.set_hexpand(false);
+                btn.set_vexpand(false);
+                btn.set_halign(gtk::Align::Center);
+                btn.set_valign(gtk::Align::Center);
+                btn.set_size_request(space::ICON_TILE_SIZE, space::ICON_TILE_SIZE);
+                row.set_hexpand(false);
+                row.set_vexpand(false);
+            } else {
+                btn.set_hexpand(true);
+                btn.set_vexpand(false);
+                btn.set_halign(gtk::Align::Fill);
+                btn.set_valign(gtk::Align::Start);
+                btn.set_size_request(-1, crate::tokens::HEIGHT_NAV_ITEM);
+                row.set_hexpand(true);
+                row.set_vexpand(false);
+            }
+            title_lbl.set_visible(!compact);
+            right_box.set_visible(!compact);
+            row.set_spacing(if compact { 0 } else { space::S3 });
+            row.set_halign(if compact { gtk::Align::Center } else { gtk::Align::Fill });
+            row.set_valign(gtk::Align::Center);
+        }
+        self.sync_foot_cta_compact();
+    }
+
+    fn sync_foot_cta_compact(&self) {
+        let compact = self.compact.get();
+        let spinner_on = self.foot_cta_spinner.is_visible();
+        let dot_on = self.foot_cta_dot.is_visible();
+        self.foot_cta_label.set_visible(!compact);
+        self.foot_cta_compact_icon
+            .widget()
+            .set_visible(compact && !spinner_on && !dot_on);
+        if compact {
+            let lbl = self.foot_cta_label.label();
+            self.foot_cta.set_tooltip_text(Some(lbl.as_str()));
+        } else {
+            self.foot_cta.set_tooltip_text(None);
         }
     }
 
@@ -922,38 +1019,54 @@ impl TopHeader {
         let left_box = gtk::Box::builder().spacing(space::S3).valign(gtk::Align::Center).build();
         left_box.append(sidebar_toggle);
 
-        // Compact Command Palette trigger (40px tall, ~240px wide, collapsing to icon below 1100px)
+        // Centered inline Command Palette search bar (36px tall pill, collapsing below 1100px)
         let quick_ic = ModernIcon::new(IconKind::Search, 16);
-        let quick_lbl = gtk::Label::builder()
-            .label("Search or run a command")
-            .css_classes(["sc-btn-label"])
+        quick_ic.add_css_class("sc-icon-muted");
+        let quick_entry = gtk::Entry::builder()
+            .placeholder_text("Search or run a command")
+            .has_frame(false)
             .hexpand(true)
-            .xalign(0.0)
+            .valign(gtk::Align::Center)
+            .css_classes(["sc-header-search-entry"])
+            .tooltip_text("Search or run a command (Ctrl+K)")
             .build();
         let kbd_chip = kbd_tag("Ctrl K");
-        let quick_inner = gtk::Box::builder().spacing(space::S2).valign(gtk::Align::Center).build();
-        quick_inner.append(quick_ic.widget());
-        quick_inner.append(&quick_lbl);
-        quick_inner.append(&kbd_chip);
+        let hint_wrap = gtk::Box::builder().valign(gtk::Align::Center).build();
+        hint_wrap.append(&kbd_chip);
 
-        let quick_cmd = gtk::Button::builder()
-            .child(&quick_inner)
-            .css_classes(["sc-btn-control"])
-            .tooltip_text("Search or run a command (Ctrl+K)")
-            .width_request(240)
-            .height_request(space::HEIGHT_BTN_DEFAULT)
+        let clear_ic = ModernIcon::new(IconKind::Close, 14);
+        let quick_clear = gtk::Button::builder()
+            .child(clear_ic.widget())
+            .css_classes(["sc-header-search-clear"])
+            .tooltip_text("Clear search (Esc)")
+            .can_focus(false)
+            .focusable(false)
             .valign(gtk::Align::Center)
+            .visible(false)
             .build();
 
+        let quick_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(space::S2)
+            .css_classes(["sc-header-search"])
+            .tooltip_text("Search or run a command (Ctrl+K)")
+            .width_request(340)
+            .height_request(crate::tokens::HEIGHT_BTN_MD)
+            .valign(gtk::Align::Center)
+            .build();
+        quick_box.append(quick_ic.widget());
+        quick_box.append(&quick_entry);
+        quick_box.append(&hint_wrap);
+        quick_box.append(&quick_clear);
+
         let right_box = gtk::Box::builder().spacing(space::S2).valign(gtk::Align::Center).build();
-        right_box.append(&quick_cmd);
         right_box.append(app_menu);
 
         let bar = adw::HeaderBar::builder()
             .show_start_title_buttons(false)
             .show_end_title_buttons(true)
             .css_classes(["sc-header"])
-            .title_widget(&gtk::Box::new(gtk::Orientation::Horizontal, 0))
+            .title_widget(&quick_box)
             .build();
         bar.pack_start(&left_box);
         bar.pack_end(&right_box);
@@ -963,9 +1076,11 @@ impl TopHeader {
                 crumb_device: gtk::Label::new(None),
                 crumb_view: gtk::Label::new(None),
                 status_pill: gtk::Label::new(None),
-                quick_cmd,
-                quick_lbl,
+                quick_box,
+                quick_entry,
                 kbd_chip,
+                hint_wrap,
+                quick_clear,
                 developer: gtk::Button::new(),
                 telemetry: gtk::Button::new(),
                 connect: gtk::Button::new(),
@@ -999,7 +1114,7 @@ impl DownPage {
         card.append(&thumb);
         card.append(&text);
 
-        let down_ic = ModernIcon::new(IconKind::WifiOff, 26);
+        let down_ic = ModernIcon::new(IconKind::WifiOff, 20);
         let icon = gtk::Box::builder()
             .width_request(60)
             .height_request(60)
@@ -1093,7 +1208,7 @@ impl PhonePage {
         show_wallpaper(&wallpaper, &thumb_stack, last.wallpaper_path());
 
         let status_dot = status_dot(8, false);
-        let status_pill = gtk::Label::builder().label("Endpoint Standby").build();
+        let status_pill = gtk::Label::builder().label("Endpoint standby").build();
         let model_pill = gtk::Label::builder().css_classes(["sc-meta-text"]).visible(false).build();
 
         let name = gtk::Label::builder()
@@ -1119,14 +1234,14 @@ impl PhonePage {
             .placeholder_text("Phone display name…")
             .css_classes(["sc-input"])
             .build();
-        let save_ic = ModernIcon::new(IconKind::Check, 14);
+        let save_ic = ModernIcon::new(IconKind::Check, 16);
         let rename_save = gtk::Button::builder()
             .child(save_ic.widget())
             .css_classes(["sc-btn-primary"])
             .tooltip_text("Save nickname")
             .valign(gtk::Align::Center)
             .build();
-        let cancel_ic = ModernIcon::new(IconKind::Close, 14);
+        let cancel_ic = ModernIcon::new(IconKind::Close, 16);
         let rename_cancel = gtk::Button::builder()
             .child(cancel_ic.widget())
             .css_classes(["sc-btn-secondary"])
@@ -1561,9 +1676,14 @@ impl PairDialog {
 
 impl Ui {
     pub fn new(app: &adw::Application) -> Rc<Self> {
-        let win_prefs = prefs::load().window;
+        let initial_prefs = prefs::load();
+        let win_prefs = initial_prefs.window;
+        let compact_initial = initial_prefs.appearance.sidebar_compact;
 
-        let views = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
+        let views = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::Crossfade)
+            .transition_duration(180)
+            .build();
         let (phone, phone_w) = PhonePage::build();
         let (notifs, notifs_w) = NotifPage::build();
         let toasts = adw::ToastOverlay::new();
@@ -1606,22 +1726,29 @@ impl Ui {
         connecting.append(&spinner);
         connecting.append(&connecting_label);
 
-        let root = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
+        let root = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::Crossfade)
+            .transition_duration(180)
+            .build();
         root.add_named(&connecting, Some("connecting"));
         root.add_named(&down, Some("down"));
         root.add_named(&views, Some("main"));
 
         let sidebar = SidebarNav::build();
+        sidebar.set_compact(compact_initial);
+
+        let weak_slot: Rc<RefCell<Weak<Self>>> = Rc::new(RefCell::new(Weak::new()));
+
         let sidebar_ic = ModernIcon::new(IconKind::MenuSidebar, 16);
         let sidebar_toggle = gtk::Button::builder()
             .child(sidebar_ic.widget())
             .css_classes(["sc-btn-icon"])
-            .tooltip_text("Toggle sidebar (Ctrl+\\)")
+            .tooltip_text("Collapse or expand sidebar (Ctrl+B)")
             .visible(true)
             .valign(gtk::Align::Center)
             .build();
         let app_menu_model = build_app_menu();
-        let menu_ic = ModernIcon::new(IconKind::MoreDots, 15);
+        let menu_ic = ModernIcon::new(IconKind::MoreDots, 16);
         let app_menu = gtk::MenuButton::builder()
             .child(menu_ic.widget())
             .menu_model(&app_menu_model)
@@ -1632,11 +1759,37 @@ impl Ui {
             .build();
         let (header, header_w) = TopHeader::build(&sidebar_toggle, &app_menu);
 
-        toasts.set_child(Some(&root));
+        let content_stack = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::Crossfade)
+            .transition_duration(180)
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .build();
+        content_stack.add_named(&root, Some("workspace"));
+        content_stack.set_visible_child_name("workspace");
+
+        toasts.set_child(Some(&content_stack));
         let workspace_toolbar = adw::ToolbarView::new();
         workspace_toolbar.add_top_bar(&header_w);
         workspace_toolbar.set_content(Some(&toasts));
         workspace_toolbar.add_css_class("sc-canvas");
+
+        let workspace_overlay = gtk::Overlay::new();
+        workspace_overlay.set_child(Some(&workspace_toolbar));
+        workspace_overlay.set_hexpand(true);
+        workspace_overlay.set_vexpand(true);
+
+        let sidebar_stack = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::Crossfade)
+            .transition_duration(180)
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .hexpand(false)
+            .vexpand(true)
+            .visible(true)
+            .build();
+        sidebar_stack.add_named(&sidebar.root, Some("workspace"));
+        sidebar_stack.set_visible_child_name("workspace");
 
         let main_layout = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -1644,7 +1797,6 @@ impl Ui {
             .vexpand(true)
             .build();
 
-        sidebar.root.set_size_request(crate::tokens::WIDTH_SIDEBAR, -1);
         sidebar.root.set_hexpand(false);
         sidebar.root.set_vexpand(true);
         sidebar.root.set_visible(true);
@@ -1652,8 +1804,8 @@ impl Ui {
         workspace_toolbar.set_hexpand(true);
         workspace_toolbar.set_vexpand(true);
 
-        main_layout.append(&sidebar.root);
-        main_layout.append(&workspace_toolbar);
+        main_layout.append(&sidebar_stack);
+        main_layout.append(&workspace_overlay);
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
@@ -1666,30 +1818,60 @@ impl Ui {
             .content(&main_layout)
             .build();
 
-        // Responsiveness breakpoint: below 1100px, collapse search bar to icon button
+        let ml_blur = main_layout.clone();
+        window.connect_visible_dialog_notify(move |win| {
+            set_class(&ml_blur, "sc-window-blurred", win.visible_dialog().is_some());
+        });
+
+        // Responsiveness breakpoint: below 1100px, hide shortcut hint & narrow inline search bar
         let bp_1100 = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 1100sp").expect("valid breakpoint condition"));
-        bp_1100.add_setter(&header.quick_lbl, "visible", Some(&false.to_value()));
-        bp_1100.add_setter(&header.kbd_chip, "visible", Some(&false.to_value()));
+        bp_1100.add_setter(&header.hint_wrap, "visible", Some(&false.to_value()));
+        bp_1100.add_setter(&header.quick_box, "width-request", Some(&210i32.to_value()));
         bp_1100.add_setter(&phone.hero_top, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
         window.add_breakpoint(bp_1100);
 
-        // Auto-collapse sidebar below 1000px
+        // Auto-collapse sidebar below 1000px into compact 64px rail (keep all navigation visible)
         let bp_1000 = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 1000sp").expect("valid breakpoint condition"));
-        bp_1000.add_setter(&sidebar.root, "visible", Some(&false.to_value()));
-        window.add_breakpoint(bp_1000);
+
+        let command_palette = InlineCommandPalette::attach(
+            &window,
+            &workspace_overlay,
+            &header.quick_box,
+            &header.quick_entry,
+            &header.kbd_chip,
+            &header.quick_clear,
+            {
+                let slot = weak_slot.clone();
+                move || slot.borrow().upgrade().map_or_else(Vec::new, |ui| ui.command_entries())
+            },
+            {
+                let slot = weak_slot.clone();
+                move |cmd| {
+                    if let Some(ui) = slot.borrow().upgrade() {
+                        ui.run_command_id(cmd);
+                    }
+                }
+            },
+        );
 
         let pair = PairDialog::build();
 
         let ui = Rc::new(Self {
             window,
             toasts,
-            sidebar_box: sidebar.root.clone(),
+            sidebar_stack,
+            content_stack,
             sidebar_toggle: sidebar_toggle.clone(),
             root,
             connecting_label,
             views: views.clone(),
             sidebar,
+            settings: RefCell::default(),
+            has_tray: Cell::new(false),
+            weak_ui: weak_slot.clone(),
+            narrow_bp_active: Cell::new(false),
             header,
+            command_palette,
             down: down_page,
             phone,
             notifs,
@@ -1699,10 +1881,30 @@ impl Ui {
             webcam,
             cross,
             files,
-            tray: RefCell::default(),
-            daemon_ctl: RefCell::default(),
+            tray: Rc::default(),
+            daemon_ctl: Rc::default(),
             state: RefCell::new(State { last: lastdevice::load(), ..State::default() }),
         });
+        *weak_slot.borrow_mut() = Rc::downgrade(&ui);
+
+        {
+            let weak = Rc::downgrade(&ui);
+            bp_1000.connect_apply(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.narrow_bp_active.set(true);
+                    ui.apply_sidebar_compact(true, false);
+                }
+            });
+            let weak = Rc::downgrade(&ui);
+            bp_1000.connect_unapply(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.narrow_bp_active.set(false);
+                    let saved = prefs::load().appearance.sidebar_compact;
+                    ui.apply_sidebar_compact(saved, false);
+                }
+            });
+            ui.window.add_breakpoint(bp_1000);
+        }
 
         ui.setup_actions(app);
         ui.show_switcher(false);
@@ -1710,12 +1912,35 @@ impl Ui {
         ui.refresh_apps_chrome();
         ui.refresh_device_offline();
         ui.refresh_down();
+        ui.refresh_settings_diagnostics();
         ui.connect_signals();
 
-        // Sidebar toggle click handler.
-        let sb = ui.sidebar_box.clone();
+        // Sidebar collapse/expand toggle click handler.
+        let weak = Rc::downgrade(&ui);
         ui.sidebar_toggle.connect_clicked(move |_| {
-            sb.set_visible(!sb.is_visible());
+            if let Some(ui) = weak.upgrade() {
+                ui.toggle_sidebar_compact();
+            }
+        });
+
+        let weak = Rc::downgrade(&ui);
+        ui.window.connect_visible_notify(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.sync_tab_visibility();
+                if ui.window.is_visible() {
+                    if ui.state.borrow().status.is_some() {
+                        let name = ui.views.visible_child_name();
+                        ui.on_tab_visible(name.as_deref());
+                        ui.apps.poll_now();
+                        ui.display.poll_now();
+                        ui.webcam.poll_now();
+                        ui.refresh_phone();
+                    } else {
+                        ui.refresh_down();
+                        ui.refresh_device_offline();
+                    }
+                }
+            }
         });
 
         let weak = Rc::downgrade(&ui);
@@ -1767,6 +1992,8 @@ impl Ui {
         if !TABS.contains(&name) {
             return;
         }
+        self.command_palette.close(false);
+        self.close_settings();
         self.views.set_visible_child_name(name);
         self.refresh_header_tab();
     }
@@ -1801,11 +2028,21 @@ impl Ui {
             .to_owned()
     }
 
-    fn on_tab_visible(self: &Rc<Self>, name: Option<&str>) {
+    fn sync_tab_visibility(&self) {
+        let active = self.window.is_visible() && self.root.visible_child_name().as_deref() == Some("main");
+        let tab = if active { self.views.visible_child_name() } else { None };
+        let name = tab.as_deref();
+        self.apps.set_visible(name == Some("apps"));
         self.display.set_visible(name == Some("display"));
         self.webcam.set_visible(name == Some("webcam"));
+    }
+
+    fn on_tab_visible(self: &Rc<Self>, name: Option<&str>) {
+        self.sync_tab_visibility();
+        if !self.window.is_visible() {
+            return;
+        }
         match name {
-            Some("apps") => self.apps.shown(),
             Some("display") => self.cross.refresh(),
             Some("notifications") => self.load_muted(),
             _ => {}
@@ -1909,7 +2146,10 @@ impl Ui {
         let weak = Rc::downgrade(self);
         focus_search_act.connect_activate(move |_, _| {
             if let Some(ui) = weak.upgrade() {
-                if ui.root.visible_child_name().as_deref() == Some("main") && ui.window.visible_dialog().is_none() {
+                if !ui.in_settings()
+                    && ui.root.visible_child_name().as_deref() == Some("main")
+                    && ui.window.visible_dialog().is_none()
+                {
                     ui.switch_tab("apps");
                     ui.apps.focus_search();
                 }
@@ -1952,7 +2192,7 @@ impl Ui {
         let weak = Rc::downgrade(self);
         toggle_sidebar_act.connect_activate(move |_, _| {
             if let Some(ui) = weak.upgrade() {
-                ui.sidebar_box.set_visible(!ui.sidebar_box.is_visible());
+                ui.toggle_sidebar_compact();
             }
         });
         self.window.add_action(&toggle_sidebar_act);
@@ -1962,7 +2202,7 @@ impl Ui {
         app.set_accels_for_action("win.shortcuts", &["<Primary>question"]);
         app.set_accels_for_action("win.pair", &["<Primary><Shift>p"]);
         app.set_accels_for_action("win.focus-search", &["<Primary>f"]);
-        app.set_accels_for_action("win.toggle-sidebar", &["<Primary>backslash", "F9"]);
+        app.set_accels_for_action("win.toggle-sidebar", &["<Primary>b", "<Primary>backslash", "F9"]);
         app.set_accels_for_action("win.hide", &["<Primary>w"]);
         app.set_accels_for_action("win.quit", &["<Primary>q"]);
         app.set_accels_for_action("win.tab::phone", &["<Alt>1", "<Primary>1"]);
@@ -2021,15 +2261,13 @@ impl Ui {
             });
         }
 
-        // Command palette triggers (sidebar + top header)
-        for btn in [&self.sidebar.cmd_trigger, &self.header.quick_cmd] {
-            let weak = Rc::downgrade(self);
-            btn.connect_clicked(move |_| {
-                if let Some(ui) = weak.upgrade() {
-                    ui.open_command_palette();
-                }
-            });
-        }
+        // Legacy sidebar command trigger delegates to inline header search bar
+        let weak = Rc::downgrade(self);
+        self.sidebar.cmd_trigger.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.open_command_palette();
+            }
+        });
 
         // Telemetry modal triggers (header, phone card, popover)
         for btn in [&self.header.telemetry, &self.phone.telemetry, &self.sidebar.device.telemetry] {
@@ -2216,6 +2454,22 @@ impl Ui {
             }
         });
 
+        // Window Esc key -> close Settings back to workspace
+        let win_key = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(self);
+        win_key.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                if let Some(ui) = weak.upgrade() {
+                    if ui.in_settings() && ui.window.visible_dialog().is_none() {
+                        ui.close_settings();
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        self.window.add_controller(win_key);
+
         // Window close -> hide to tray or quit
         let weak = Rc::downgrade(self);
         self.window.connect_close_request(move |_| {
@@ -2286,7 +2540,13 @@ impl Ui {
         }
     }
 
-    fn open_command_palette(self: &Rc<Self>) {
+    fn open_command_palette(&self) {
+        if self.window.visible_dialog().is_none() {
+            self.command_palette.focus_and_open();
+        }
+    }
+
+    fn command_entries(&self) -> Vec<CommandEntry> {
         let (daemon_up, paired, connected, mirroring, display_name) = {
             let st = self.state.borrow();
             let mirroring = st.mirror.as_ref().is_some_and(Mirror::running) || self.apps.mirror_session().is_some();
@@ -2367,50 +2627,56 @@ impl Ui {
             entries.push(CommandEntry::new("action:pair", "Pair a new phone…", "Setup", "Ctrl+Shift+P", "qr"));
         }
 
-        entries.push(CommandEntry::new("action:prefs", "Open Preferences", "Settings", "Ctrl+,", ""));
+        entries.push(CommandEntry::new("action:prefs", "Open Settings", "Settings", "Ctrl+,", "preferences general"));
+        entries.push(CommandEntry::new("action:appearance", "Appearance & Night mode", "Settings", "", "theme dark light system sidebar compact"));
+        entries.push(CommandEntry::new("action:service", "Service & Diagnostics", "Settings", "", "daemon smartconnectd cache icons config"));
         entries.push(CommandEntry::new("action:updates", "Check for Updates…", "Application", "GitHub", "software update release version changelog"));
         entries.push(CommandEntry::new("action:developer", "About Developer — Lalit mukesh (@Lalitmukesh69)", "Developer", "GitHub", "github bio berlin"));
-        entries.push(CommandEntry::new("action:shortcuts", "Keyboard Shortcuts", "Help", "Ctrl+?", ""));
+        entries.push(CommandEntry::new("action:shortcuts", "Keyboard Shortcuts", "Settings", "Ctrl+?", ""));
+        entries.push(CommandEntry::new("action:about", "About Smart Connect", "Settings", "", "version source github"));
 
         if daemon_up {
             entries.extend(palette::build_app_commands(&self.apps.all_apps()));
         }
 
-        let weak = Rc::downgrade(self);
-        palette::present_command_palette(&self.window, entries, move |cmd| {
-            let Some(ui) = weak.upgrade() else { return };
-            if let Some(tab) = cmd.strip_prefix("tab:") {
-                ui.switch_tab(tab);
-            } else if let Some(pkg) = cmd.strip_prefix("app:") {
-                ui.switch_tab("apps");
-                ui.apps.launch_by_pkg(pkg);
-            } else if let Some(mode) = cmd.strip_prefix("cc:") {
-                ui.switch_tab("display");
-                ui.cross.toggle_mode_id(mode);
-            } else {
-                match cmd {
-                    "cta:start" | "cta:toggle" => ui.primary_cta_clicked(),
-                    "action:mirror" => ui.toggle_mirror(),
-                    "action:webcam" => {
-                        ui.switch_tab("webcam");
-                        ui.webcam.start_or_stop();
-                    }
-                    "webcam:switch" => ui.webcam.switch_camera(),
-                    "webcam:torch" => ui.webcam.toggle_torch(),
-                    "action:mount" => {
-                        ui.switch_tab("files");
-                        ui.files.toggle_mount();
-                    }
-                    "action:telemetry" => ui.open_telemetry_dialog(),
-                    "action:pair" => ui.open_pair_dialog(),
-                    "action:prefs" => ui.open_preferences(),
-                    "action:updates" => ui.open_updates_dialog(),
-                    "action:developer" => ui.open_developer_dialog(),
-                    "action:shortcuts" => ui.open_shortcuts(),
-                    _ => {}
+        entries
+    }
+
+    fn run_command_id(self: &Rc<Self>, cmd: &str) {
+        if let Some(tab) = cmd.strip_prefix("tab:") {
+            self.switch_tab(tab);
+        } else if let Some(pkg) = cmd.strip_prefix("app:") {
+            self.switch_tab("apps");
+            self.apps.launch_by_pkg(pkg);
+        } else if let Some(mode) = cmd.strip_prefix("cc:") {
+            self.switch_tab("display");
+            self.cross.toggle_mode_id(mode);
+        } else {
+            match cmd {
+                "cta:start" | "cta:toggle" => self.primary_cta_clicked(),
+                "action:mirror" => self.toggle_mirror(),
+                "action:webcam" => {
+                    self.switch_tab("webcam");
+                    self.webcam.start_or_stop();
                 }
+                "webcam:switch" => self.webcam.switch_camera(),
+                "webcam:torch" => self.webcam.toggle_torch(),
+                "action:mount" => {
+                    self.switch_tab("files");
+                    self.files.toggle_mount();
+                }
+                "action:telemetry" => self.open_telemetry_dialog(),
+                "action:pair" => self.open_pair_dialog(),
+                "action:prefs" => self.open_settings("general"),
+                "action:appearance" => self.open_settings("appearance"),
+                "action:service" => self.open_settings("diagnostics"),
+                "action:updates" => self.open_updates_dialog(),
+                "action:developer" => self.open_developer_dialog(),
+                "action:shortcuts" => self.open_settings("shortcuts"),
+                "action:about" => self.open_settings("about"),
+                _ => {}
             }
-        });
+        }
     }
 
     fn open_telemetry_dialog(&self) {
@@ -2477,16 +2743,16 @@ impl Ui {
         let icon_cnt = count_cached_icons(&icons::cache_dir());
         let rows = vec![
             ("Endpoint", endpoint),
-            ("Hardware Model", model),
-            ("Link Status", status_txt),
+            ("Hardware model", model),
+            ("Link status", status_txt),
             ("Phone IP", phone_ip),
-            ("Host Interface", host_ip),
+            ("Host interface", host_ip),
             ("Battery", battery_txt),
             ("Radios", radio_txt),
-            ("Apps & Icons", format!("{app_cnt} apps · {icon_cnt} cached icons")),
+            ("Apps & icons", format!("{app_cnt} apps · {icon_cnt} cached icons")),
             ("Webcam", self.webcam.summary_line()),
-            ("Mount Path", format!("{} ({})", format_display_path(&p.files.mount_path()), self.files.mount_status_label())),
-            ("Shared Path", format!("{} ({})", format_display_path(&p.files.share_path()), self.files.share_status_label())),
+            ("Mount path", format!("{} ({})", format_display_path(&p.files.mount_path()), self.files.mount_status_label())),
+            ("Shared path", format!("{} ({})", format_display_path(&p.files.share_path()), self.files.share_status_label())),
         ];
         palette::present_telemetry_dialog(&self.window, &rows);
     }
@@ -2499,22 +2765,26 @@ impl Ui {
         crate::updater::present_update_dialog(&self.window, false);
     }
 
-    pub fn start(self: &Rc<Self>) {
-        let (daemon, started) = Daemon::ensure_running();
-        *self.daemon_ctl.borrow_mut() = daemon;
+    fn start_with_shared(self: &Rc<Self>, daemon_ctl: Rc<RefCell<Daemon>>, tray: Rc<RefCell<Option<tray::Tray>>>) {
+        *self.daemon_ctl.borrow_mut() = std::mem::take(&mut *daemon_ctl.borrow_mut());
+        let shared_tray = tray.borrow_mut().take();
+        let has_tray = shared_tray.is_some();
+        *self.tray.borrow_mut() = shared_tray;
+        self.has_tray.set(has_tray);
+        if let Some(settings) = self.settings.borrow().as_ref() {
+            settings.set_has_tray(has_tray);
+        }
+        self.start_periodic_tasks();
+    }
 
-        if let Some((tray, commands)) = tray::Tray::spawn() {
-            *self.tray.borrow_mut() = Some(tray);
-            self.listen_tray(commands);
-        }
-        self.listen(daemon::subscribe());
-        if started {
-            self.begin_starting();
-        }
+    fn start_periodic_tasks(self: &Rc<Self>) {
         self.refresh_tray();
         let weak = Rc::downgrade(self);
         glib::timeout_add_seconds_local(60, move || {
             let Some(ui) = weak.upgrade() else { return glib::ControlFlow::Break };
+            if !ui.window.is_visible() {
+                return glib::ControlFlow::Continue;
+            }
             if ui.state.borrow().status.is_some() {
                 ui.refresh_phone();
             } else {
@@ -2554,6 +2824,7 @@ impl Ui {
         self.down.start.set_sensitive(false);
         self.down.start.set_label("Starting…");
         self.refresh_device_offline();
+        self.refresh_settings_diagnostics();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(Daemon::ensure_running).await;
@@ -2573,52 +2844,47 @@ impl Ui {
                 Err(_) => ui.toast("Could not start smartconnectd (worker thread failed)"),
             }
             ui.refresh_device_offline();
+            ui.refresh_settings_diagnostics();
         });
     }
 
-    fn listen_tray(self: &Rc<Self>, commands: async_channel::Receiver<tray::Command>) {
-        let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            while let Ok(command) = commands.recv().await {
-                let Some(ui) = weak.upgrade() else { break };
-                match command {
-                    tray::Command::ToggleWindow => ui.toggle_window(),
-                    tray::Command::Connect => ui.tray_connect(true),
-                    tray::Command::Disconnect => ui.tray_connect(false),
-                    tray::Command::OpenPhone => {
-                        ui.window.present();
-                        ui.switch_tab("phone");
-                        ui.refresh_tray();
-                    }
-                    tray::Command::OpenApps => {
-                        ui.window.present();
-                        ui.switch_tab("apps");
-                        ui.refresh_tray();
-                    }
-                    tray::Command::OpenDisplay => {
-                        ui.window.present();
-                        ui.switch_tab("display");
-                        ui.refresh_tray();
-                    }
-                    tray::Command::OpenFiles => {
-                        ui.window.present();
-                        ui.switch_tab("files");
-                        ui.refresh_tray();
-                    }
-                    tray::Command::OpenNotifications => {
-                        ui.window.present();
-                        ui.switch_tab("notifications");
-                        ui.refresh_tray();
-                    }
-                    tray::Command::Pair => {
-                        ui.window.present();
-                        ui.open_pair_dialog();
-                        ui.refresh_tray();
-                    }
-                    tray::Command::Quit => ui.quit(),
-                }
+    fn handle_tray_command(self: &Rc<Self>, command: tray::Command) {
+        match command {
+            tray::Command::ToggleWindow => self.toggle_window(),
+            tray::Command::Connect => self.tray_connect(true),
+            tray::Command::Disconnect => self.tray_connect(false),
+            tray::Command::OpenPhone => {
+                self.window.present();
+                self.switch_tab("phone");
+                self.refresh_tray();
             }
-        });
+            tray::Command::OpenApps => {
+                self.window.present();
+                self.switch_tab("apps");
+                self.refresh_tray();
+            }
+            tray::Command::OpenDisplay => {
+                self.window.present();
+                self.switch_tab("display");
+                self.refresh_tray();
+            }
+            tray::Command::OpenFiles => {
+                self.window.present();
+                self.switch_tab("files");
+                self.refresh_tray();
+            }
+            tray::Command::OpenNotifications => {
+                self.window.present();
+                self.switch_tab("notifications");
+                self.refresh_tray();
+            }
+            tray::Command::Pair => {
+                self.window.present();
+                self.open_pair_dialog();
+                self.refresh_tray();
+            }
+            tray::Command::Quit => self.quit(),
+        }
     }
 
     fn toggle_window(self: &Rc<Self>) {
@@ -2649,327 +2915,145 @@ impl Ui {
         }
     }
 
-    fn open_preferences(self: &Rc<Self>) {
-        let general = adw::PreferencesGroup::builder().title("General").build();
-
-        let start_at_login = adw::SwitchRow::builder()
-            .title("Start at login")
-            .subtitle("Launch Smart Connect in the background when you sign in")
-            .build();
-        start_at_login.set_active(lifecycle::autostart_enabled());
-        let weak = Rc::downgrade(self);
-        start_at_login.connect_active_notify(move |row| {
-            if let Some(ui) = weak.upgrade() {
-                ui.set_start_at_login(row, row.is_active());
-            }
-        });
-        general.add(&start_at_login);
-
-        let has_tray = self.tray.borrow().is_some();
-        let keep_running = adw::SwitchRow::builder()
-            .title("Keep running in background")
-            .subtitle(if has_tray {
-                "Closing the window hides it to the system tray instead of quitting"
-            } else {
-                "Closing the window keeps Smart Connect running in the background; reopen from the app launcher"
-            })
-            .build();
-        keep_running.set_active(prefs::load().window.hide_on_close);
-        let weak = Rc::downgrade(self);
-        keep_running.connect_active_notify(move |row| {
-            let Some(ui) = weak.upgrade() else { return };
-            let on = row.is_active();
-            let mut p = prefs::load();
-            if p.window.hide_on_close == on {
-                return;
-            }
-            p.window.hide_on_close = on;
-            match prefs::save_gui(&p) {
-                Ok(()) => ui.toast(if on {
-                    "Closing the window will keep Smart Connect running in the background"
-                } else {
-                    "Closing the window will quit Smart Connect"
-                }),
-                Err(e) => {
-                    ui.toast(&format!("Could not save background setting: {e}"));
-                    row.set_active(!on);
-                }
-            }
-        });
-        general.add(&keep_running);
-
-        let auto_update = adw::SwitchRow::builder()
-            .title("Automatically check for updates")
-            .subtitle("Query GitHub Releases for new versions on startup")
-            .build();
-        auto_update.set_active(prefs::load().updates.auto_check);
-        let weak = Rc::downgrade(self);
-        auto_update.connect_active_notify(move |row| {
-            let Some(ui) = weak.upgrade() else { return };
-            let on = row.is_active();
-            let mut p = prefs::load();
-            if p.updates.auto_check == on {
-                return;
-            }
-            p.updates.auto_check = on;
-            let _ = prefs::save_gui(&p);
-            ui.toast(if on {
-                "Automatic update checks enabled"
-            } else {
-                "Automatic update checks disabled"
-            });
-        });
-        general.add(&auto_update);
-
-        let update_row = adw::ActionRow::builder()
-            .title("Software Update")
-            .subtitle(concat!("Smart Connect v", env!("CARGO_PKG_VERSION"), " · GitHub"))
-            .build();
-        let check_btn = gtk::Button::builder()
-            .label("Check Now")
-            .css_classes(["sc-btn-secondary"])
-            .valign(gtk::Align::Center)
-            .build();
-        let weak = Rc::downgrade(self);
-        check_btn.connect_clicked(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                ui.open_updates_dialog();
-            }
-        });
-        update_row.add_suffix(&check_btn);
-        general.add(&update_row);
-
-        let diagnostics = adw::PreferencesGroup::builder().title("Service &amp; Diagnostics").build();
-
-        let (service_sub, stopped) = {
-            let st = self.state.borrow();
-            match &st.status {
-                Some(s) if s.connected => ("Connected to your phone", false),
-                Some(_) => ("Running · phone disconnected", false),
-                None if st.starting || st.service_starting => ("Starting…", false),
-                None if lifecycle::socket_alive() => ("Running", false),
-                None => ("Stopped", true),
-            }
-        };
-        let service_row = adw::ActionRow::builder()
-            .title("Background service (smartconnectd)")
-            .subtitle(service_sub)
-            .build();
-        if stopped {
-            let start_btn = gtk::Button::builder().label("Start").css_classes(["sc-btn-primary"]).valign(gtk::Align::Center).build();
-            let weak = Rc::downgrade(self);
-            let row_w = service_row.downgrade();
-            start_btn.connect_clicked(move |btn| {
-                btn.set_sensitive(false);
-                btn.set_label("Starting…");
-                if let Some(r) = row_w.upgrade() {
-                    r.set_subtitle("Starting…");
-                }
-                if let Some(ui) = weak.upgrade() {
-                    ui.start_service();
-                }
-            });
-            service_row.add_suffix(&start_btn);
+    fn apply_sidebar_compact(&self, compact: bool, persist: bool) {
+        self.sidebar_stack.set_visible(true);
+        self.sidebar.set_compact(compact);
+        if let Some(settings) = self.settings.borrow().as_ref() {
+            settings.set_compact_state(compact);
         }
-        diagnostics.add(&service_row);
+        if persist {
+            let mut p = prefs::load();
+            if p.appearance.sidebar_compact != compact {
+                p.appearance.sidebar_compact = compact;
+                let _ = prefs::save_gui(&p);
+            }
+        }
+    }
 
-        let cache_dir = icons::cache_dir();
-        let cached_count = count_cached_icons(&cache_dir);
-        let cache_subtitle = match cached_count {
-            0 => "No cached icons".to_owned(),
-            1 => "1 cached icon".to_owned(),
-            n => format!("{n} cached icons"),
-        };
-        let cache_row = adw::ActionRow::builder().title("App icon cache").subtitle(&cache_subtitle).build();
-        let clear_btn = gtk::Button::builder()
-            .label("Clear")
-            .css_classes(["sc-btn-secondary"])
-            .valign(gtk::Align::Center)
-            .sensitive(cached_count > 0)
-            .build();
-        let weak = Rc::downgrade(self);
-        let cache_row_w = cache_row.downgrade();
-        clear_btn.connect_clicked(move |btn| {
-            let dir = icons::cache_dir();
-            match clear_cached_icons(&dir) {
-                Ok(n) => {
-                    icons::rescan();
-                    btn.set_sensitive(false);
-                    if let Some(r) = cache_row_w.upgrade() {
-                        r.set_subtitle("No cached icons");
+    fn toggle_sidebar_compact(&self) {
+        let next = !self.sidebar.is_compact();
+        let persist = !self.narrow_bp_active.get();
+        self.apply_sidebar_compact(next, persist);
+    }
+
+    fn in_settings(&self) -> bool {
+        self.content_stack.visible_child_name().as_deref() == Some("settings")
+    }
+
+    fn ensure_settings(&self) -> Rc<SettingsView> {
+        if let Some(s) = self.settings.borrow().as_ref() {
+            return s.clone();
+        }
+        let slot = self.weak_ui.borrow().clone();
+        let make_cb = |slot: &Weak<Self>| slot.clone();
+        let s_back = make_cb(&slot);
+        let s_login = make_cb(&slot);
+        let s_hide = make_cb(&slot);
+        let s_upd = make_cb(&slot);
+        let s_chk = make_cb(&slot);
+        let s_svc = make_cb(&slot);
+        let s_dev = make_cb(&slot);
+        let s_cmp = make_cb(&slot);
+        let s_toast = make_cb(&slot);
+        let built = SettingsView::build(
+            self.has_tray.get(),
+            self.sidebar.is_compact(),
+            SettingsCallbacks {
+                on_back: Box::new(move || {
+                    if let Some(ui) = s_back.upgrade() {
+                        ui.close_settings();
                     }
-                    if let Some(ui) = weak.upgrade() {
-                        ui.toast(&match n {
-                            0 => "App icon cache is already empty".to_owned(),
-                            1 => "Cleared 1 cached app icon".to_owned(),
-                            n => format!("Cleared {n} cached app icons"),
-                        });
+                }),
+                on_start_at_login: Box::new(move |_sw, on| {
+                    if let Some(ui) = s_login.upgrade() {
+                        ui.set_start_at_login(on);
                     }
-                }
-                Err(e) => {
-                    if let Some(ui) = weak.upgrade() {
-                        ui.toast(&format!("Could not clear icon cache: {e}"));
+                }),
+                on_hide_on_close: Box::new(move |on| {
+                    if let Some(ui) = s_hide.upgrade() {
+                        ui.set_hide_on_close(on);
                     }
-                }
-            }
-        });
-        cache_row.add_suffix(&clear_btn);
-        diagnostics.add(&cache_row);
-
-        let config_dir = prefs::config_dir();
-        let config_row = adw::ActionRow::builder()
-            .title("Configuration folder")
-            .subtitle(&format_display_path(&config_dir))
-            .build();
-        let open_cfg_btn = gtk::Button::builder().label("Open").css_classes(["sc-btn-secondary"]).valign(gtk::Align::Center).build();
-        let weak = Rc::downgrade(self);
-        open_cfg_btn.connect_clicked(move |_| {
-            let Some(ui) = weak.upgrade() else { return };
-            let dir = prefs::config_dir();
-            let _ = std::fs::create_dir_all(&dir);
-            let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&dir)));
-            let weak_ui = Rc::downgrade(&ui);
-            launcher.launch(Some(&ui.window), gio::Cancellable::NONE, move |res| {
-                if let Err(e) = res {
-                    if !e.matches(gtk::DialogError::Dismissed) {
-                        if let Some(ui) = weak_ui.upgrade() {
-                            ui.toast(&format!("Could not open folder: {e}"));
-                        }
+                }),
+                on_auto_update: Box::new(move |on| {
+                    if let Some(ui) = s_upd.upgrade() {
+                        ui.set_auto_update(on);
                     }
-                }
-            });
-        });
-        config_row.add_suffix(&open_cfg_btn);
-        diagnostics.add(&config_row);
+                }),
+                on_check_updates: Box::new(move || {
+                    if let Some(ui) = s_chk.upgrade() {
+                        ui.open_updates_dialog();
+                    }
+                }),
+                on_start_service: Box::new(move || {
+                    if let Some(ui) = s_svc.upgrade() {
+                        ui.start_service();
+                    }
+                }),
+                on_open_developer: Box::new(move || {
+                    if let Some(ui) = s_dev.upgrade() {
+                        ui.open_developer_dialog();
+                    }
+                }),
+                on_sidebar_compact: Box::new(move |compact| {
+                    if let Some(ui) = s_cmp.upgrade() {
+                        ui.sidebar.set_compact(compact);
+                    }
+                }),
+                on_toast: Box::new(move |msg| {
+                    if let Some(ui) = s_toast.upgrade() {
+                        ui.toast(msg);
+                    }
+                }),
+            },
+        );
+        self.content_stack.add_named(&built.content_stack, Some("settings"));
+        self.sidebar_stack.add_named(&built.sidebar_root, Some("settings"));
+        *self.settings.borrow_mut() = Some(built.clone());
+        built
+    }
 
-        let help = adw::PreferencesGroup::builder().title("Help &amp; About").build();
-        let dialog = adw::PreferencesDialog::builder().title("Preferences").build();
+    fn open_settings(&self, tab: &str) {
+        self.command_palette.close(false);
+        let settings = self.ensure_settings();
+        settings.switch_tab(tab);
+        self.refresh_settings_diagnostics();
+        self.sidebar_stack.set_visible_child_name("settings");
+        self.content_stack.set_visible_child_name("settings");
+    }
 
-        let shortcuts_row = adw::ActionRow::builder()
-            .title("Keyboard Shortcuts")
-            .subtitle("Navigation, Command Palette, and quick actions")
-            .activatable(true)
-            .build();
-        shortcuts_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-        let weak = Rc::downgrade(self);
-        let dlg_w = dialog.downgrade();
-        shortcuts_row.connect_activated(move |_| {
-            if let Some(dlg) = dlg_w.upgrade() {
-                dlg.close();
-            }
-            if let Some(ui) = weak.upgrade() {
-                ui.open_shortcuts();
-            }
-        });
-        help.add(&shortcuts_row);
+    fn close_settings(&self) {
+        self.sidebar_stack.set_visible_child_name("workspace");
+        self.content_stack.set_visible_child_name("workspace");
+    }
 
-        let developer_row = adw::ActionRow::builder()
-            .title("About Developer")
-            .subtitle("Lalit mukesh (@Lalitmukesh69) · GitHub")
-            .activatable(true)
-            .build();
-        developer_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-        let weak = Rc::downgrade(self);
-        let dlg_w = dialog.downgrade();
-        developer_row.connect_activated(move |_| {
-            if let Some(dlg) = dlg_w.upgrade() {
-                dlg.close();
-            }
-            if let Some(ui) = weak.upgrade() {
-                ui.open_developer_dialog();
-            }
-        });
-        help.add(&developer_row);
+    fn refresh_settings_diagnostics(&self) {
+        let Some(settings) = self.settings.borrow().as_ref().cloned() else { return };
+        let st = self.state.borrow();
+        let connected = st.status.as_ref().is_some_and(|s| s.connected);
+        let status_known = st.status.is_some();
+        let starting = st.starting || st.service_starting;
+        drop(st);
+        settings.refresh_diagnostics(
+            connected,
+            status_known,
+            starting,
+            lifecycle::socket_alive(),
+        );
+    }
 
-        let about_row = adw::ActionRow::builder()
-            .title("About Smart Connect")
-            .subtitle(concat!("Version ", env!("CARGO_PKG_VERSION")))
-            .activatable(true)
-            .build();
-        about_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-        let weak = Rc::downgrade(self);
-        let dlg_w = dialog.downgrade();
-        about_row.connect_activated(move |_| {
-            if let Some(dlg) = dlg_w.upgrade() {
-                dlg.close();
-            }
-            if let Some(ui) = weak.upgrade() {
-                ui.open_about();
-            }
-        });
-        help.add(&about_row);
-
-        let page = adw::PreferencesPage::new();
-        page.add(&general);
-        page.add(&diagnostics);
-        page.add(&help);
-        dialog.add(&page);
-        dialog.present(Some(&self.window));
+    fn open_preferences(&self) {
+        self.open_settings("general");
     }
 
     fn open_shortcuts(&self) {
-        let keycap = |text: &str| {
-            gtk::Label::builder()
-                .label(text)
-                .valign(gtk::Align::Center)
-                .css_classes(["sc-kbd"])
-                .build()
-        };
-        let row = |title: &str, keys: &[&str]| {
-            let r = adw::ActionRow::builder().title(title).build();
-            let box_ = gtk::Box::builder().spacing(6).valign(gtk::Align::Center).build();
-            for k in keys {
-                box_.append(&keycap(k));
-            }
-            r.add_suffix(&box_);
-            r
-        };
-
-        let nav = adw::PreferencesGroup::builder().title("Navigation & Spotlight").build();
-        nav.add(&row("Command Palette", &["Ctrl + K"]));
-        nav.add(&row("Phone", &["Alt + 1", "Ctrl + 1"]));
-        nav.add(&row("Apps", &["Alt + 2", "Ctrl + 2"]));
-        nav.add(&row("Display", &["Alt + 3", "Ctrl + 3"]));
-        nav.add(&row("Webcam", &["Alt + 6", "Ctrl + 6"]));
-        nav.add(&row("Files", &["Alt + 4", "Ctrl + 4"]));
-        nav.add(&row("Notifications", &["Alt + 5", "Ctrl + 5"]));
-        nav.add(&row("Search phone apps", &["Ctrl + F"]));
-
-        let app_grp = adw::PreferencesGroup::builder().title("Application").build();
-        app_grp.add(&row("Pair a new phone", &["Ctrl + Shift + P"]));
-        app_grp.add(&row("Preferences", &["Ctrl + ,"]));
-        app_grp.add(&row("Keyboard Shortcuts", &["Ctrl + ?"]));
-        app_grp.add(&row("Close or hide window", &["Ctrl + W"]));
-        app_grp.add(&row("Quit Smart Connect", &["Ctrl + Q"]));
-
-        let page = adw::PreferencesPage::new();
-        page.add(&nav);
-        page.add(&app_grp);
-
-        let dialog = adw::PreferencesDialog::builder()
-            .title("Keyboard Shortcuts")
-            .content_width(460)
-            .content_height(540)
-            .build();
-        dialog.add(&page);
-        dialog.present(Some(&self.window));
+        self.open_settings("shortcuts");
     }
 
     fn open_about(&self) {
-        let dialog = adw::AboutDialog::builder()
-            .application_name("Smart Connect")
-            .application_icon("dev.smartconnect.Linux")
-            .version(env!("CARGO_PKG_VERSION"))
-            .developer_name("Lalit mukesh (@Lalitmukesh69)")
-            .comments("Pair, mirror, stream apps, share clipboard, forward notifications, and extend your desktop onto your Motorola phone.")
-            .website("https://github.com/Lalitmukesh69/smartconnect-Linux")
-            .issue_url("https://github.com/Lalitmukesh69/smartconnect-Linux/issues")
-            .license_type(gtk::License::Gpl30)
-            .build();
-        dialog.present(Some(&self.window));
+        self.open_settings("about");
     }
 
-    fn set_start_at_login(&self, row: &adw::SwitchRow, on: bool) {
+    fn set_start_at_login(&self, on: bool) {
         match lifecycle::set_autostart(on) {
             Ok(()) => self.toast(if on {
                 "Smart Connect will start at login"
@@ -2978,7 +3062,51 @@ impl Ui {
             }),
             Err(e) => {
                 self.toast(&format!("Could not change the login setting: {e}"));
-                row.set_active(lifecycle::autostart_enabled());
+                if let Some(settings) = self.settings.borrow().as_ref() {
+                    settings.revert_start_at_login(lifecycle::autostart_enabled());
+                }
+            }
+        }
+    }
+
+    fn set_hide_on_close(&self, on: bool) {
+        let mut p = prefs::load();
+        if p.window.hide_on_close == on {
+            return;
+        }
+        p.window.hide_on_close = on;
+        match prefs::save_gui(&p) {
+            Ok(()) => self.toast(if on {
+                "Closing the window will keep Smart Connect running in the background"
+            } else {
+                "Closing the window will quit Smart Connect"
+            }),
+            Err(e) => {
+                self.toast(&format!("Could not save background setting: {e}"));
+                if let Some(settings) = self.settings.borrow().as_ref() {
+                    settings.sync_from_prefs();
+                }
+            }
+        }
+    }
+
+    fn set_auto_update(&self, on: bool) {
+        let mut p = prefs::load();
+        if p.updates.auto_check == on {
+            return;
+        }
+        p.updates.auto_check = on;
+        match prefs::save_gui(&p) {
+            Ok(()) => self.toast(if on {
+                "Automatic update checks enabled"
+            } else {
+                "Automatic update checks disabled"
+            }),
+            Err(e) => {
+                self.toast(&format!("Could not save update setting: {e}"));
+                if let Some(settings) = self.settings.borrow().as_ref() {
+                    settings.sync_from_prefs();
+                }
             }
         }
     }
@@ -2990,6 +3118,7 @@ impl Ui {
         self.show_switcher(false);
         self.refresh_header_tab();
         self.refresh_device_offline();
+        self.refresh_settings_diagnostics();
         self.refresh_tray();
         let weak = Rc::downgrade(self);
         glib::timeout_add_local_once(Duration::from_secs(20), move || {
@@ -3019,32 +3148,7 @@ impl Ui {
         let visible = self.window.is_visible();
         let telemetry = {
             let st = self.state.borrow();
-            let v = st.status.as_ref().map(|s| {
-                let mut d = st.last.clone();
-                d.absorb(s);
-                d
-            }).unwrap_or_else(|| st.last.clone());
-
-            if v.known() {
-                let name = v.name.clone().or_else(|| v.model.clone()).unwrap_or_else(|| "Phone".to_string());
-                let status = match state {
-                    tray::State::Connected => "Connected".to_string(),
-                    tray::State::Disconnected => "Standby · Disconnected".to_string(),
-                    tray::State::Starting => "Starting…".to_string(),
-                    tray::State::DaemonDown => "Daemon Offline".to_string(),
-                };
-                Some(tray::PhoneTelemetry {
-                    name,
-                    status,
-                    battery: v.battery,
-                    charging: v.charging,
-                    wifi_word: wifi_summary_word(&v).to_string(),
-                    cell_word: signal_text(v.cell_signal).to_string(),
-                    bluetooth: v.bluetooth,
-                })
-            } else {
-                None
-            }
+            tray_telemetry(state, st.status.as_ref(), &st.last)
         };
 
         if let Some(tray) = self.tray.borrow().as_ref() {
@@ -3052,22 +3156,16 @@ impl Ui {
         }
     }
 
-    pub fn listen(self: &Rc<Self>, events: async_channel::Receiver<Event>) {
-        let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            while let Ok(event) = events.recv().await {
-                let Some(ui) = weak.upgrade() else { break };
-                match event {
-                    Event::Status(status) => ui.apply_status(*status),
-                    Event::Down => ui.set_down(),
-                    Event::CrossControlRequested => {
-                        ui.present();
-                        ui.switch_tab("display");
-                        ui.cross.refresh();
-                    }
-                }
+    fn handle_daemon_event(self: &Rc<Self>, event: Event) {
+        match event {
+            Event::Status(status) => self.apply_status(*status),
+            Event::Down => self.set_down(),
+            Event::CrossControlRequested => {
+                self.present();
+                self.switch_tab("display");
+                self.cross.refresh();
             }
-        });
+        }
     }
 
     fn toast(&self, message: &str) {
@@ -3107,8 +3205,7 @@ impl Ui {
             self.refresh_tray();
             return;
         }
-        self.display.set_visible(false);
-        self.webcam.set_visible(false);
+        self.sync_tab_visibility();
         self.apps.set_connected(false);
         self.display.set_connected(false);
         self.webcam.set_connected(false);
@@ -3131,6 +3228,7 @@ impl Ui {
         self.refresh_header_tab();
         self.refresh_down();
         self.refresh_device_offline();
+        self.refresh_settings_diagnostics();
         self.refresh_tray();
     }
 
@@ -3174,6 +3272,7 @@ impl Ui {
         self.refresh_phone();
         self.refresh_notifications();
         self.refresh_pair();
+        self.refresh_settings_diagnostics();
         self.refresh_tray();
         if !muted_known {
             self.load_muted();
@@ -3270,10 +3369,10 @@ impl Ui {
 
         set_dot_online(&p.status_dot, s.connected);
         p.status_pill.set_label(match state {
-            PhoneState::Connected => "Continuity Online",
+            PhoneState::Connected => "Continuity online",
             PhoneState::Disconnected if busy => "Handshaking…",
-            PhoneState::Disconnected => "Endpoint Standby",
-            PhoneState::Unpaired => "No Phone Paired",
+            PhoneState::Disconnected => "Endpoint standby",
+            PhoneState::Unpaired => "No phone paired",
         });
 
         let model_tag = model.as_deref().filter(|m| state != PhoneState::Unpaired && *m != display_name);
@@ -3471,12 +3570,13 @@ impl Ui {
         set_dot_online(&sb.foot_cta_dot, true);
         sb.foot_cta_label.set_label(match state {
             _ if busy => "Handshaking…",
-            PhoneState::Connected => "Disconnect Device",
-            PhoneState::Disconnected => "Connect Device",
-            PhoneState::Unpaired => "Pair a Phone",
+            PhoneState::Connected => "Disconnect device",
+            PhoneState::Disconnected => "Connect device",
+            PhoneState::Unpaired => "Pair a phone",
         });
         set_class(&sb.foot_cta, "sc-btn-primary", !s.connected);
         set_class(&sb.foot_cta, "sc-btn-secondary", s.connected);
+        sb.sync_foot_cta_compact();
 
         let h = &self.header;
         h.crumb_device.set_label(display_name);
@@ -3624,9 +3724,10 @@ impl Ui {
         sb.foot_cta.set_sensitive(!starting);
         sb.foot_cta_spinner.set_visible(starting);
         sb.foot_cta_dot.set_visible(false);
-        sb.foot_cta_label.set_label(if starting { "Starting Service…" } else { "Start Service" });
+        sb.foot_cta_label.set_label(if starting { "Starting service…" } else { "Start service" });
         set_class(&sb.foot_cta, "sc-btn-primary", true);
         set_class(&sb.foot_cta, "sc-btn-secondary", false);
+        sb.sync_foot_cta_compact();
 
         let h = &self.header;
         h.crumb_device.set_label(if last.known() { &display_name } else { "Smart Connect" });
@@ -4120,6 +4221,256 @@ impl Ui {
                 self.pair.spinner.set_visible(true);
                 self.pair.status.set_label("Requesting a pairing code…");
             }
+        }
+    }
+}
+
+fn tray_telemetry(
+    state: tray::State,
+    status: Option<&Status>,
+    last: &LastDevice,
+) -> Option<tray::PhoneTelemetry> {
+    let v = status
+        .map(|s| {
+            let mut d = last.clone();
+            d.absorb(s);
+            d
+        })
+        .unwrap_or_else(|| last.clone());
+    if !v.known() {
+        return None;
+    }
+    let name = v.name.clone().or_else(|| v.model.clone()).unwrap_or_else(|| "Phone".to_string());
+    let status = match state {
+        tray::State::Connected => "Connected".to_string(),
+        tray::State::Disconnected => "Standby · Disconnected".to_string(),
+        tray::State::Starting => "Starting…".to_string(),
+        tray::State::DaemonDown => "Daemon Offline".to_string(),
+    };
+    Some(tray::PhoneTelemetry {
+        name,
+        status,
+        battery: v.battery,
+        charging: v.charging,
+        wifi_word: wifi_summary_word(&v).to_string(),
+        cell_word: signal_text(v.cell_signal).to_string(),
+        bluetooth: v.bluetooth,
+    })
+}
+
+/// Manages `--background` tray-only mode vs full window initialization. In `--background`, GTK
+/// CSS/widgets and child-page helpers stay unconstructed until the window or a UI route is opened.
+pub struct AppController {
+    app: adw::Application,
+    hold: RefCell<Option<gio::ApplicationHoldGuard>>,
+    daemon_ctl: Rc<RefCell<Daemon>>,
+    tray: Rc<RefCell<Option<tray::Tray>>>,
+    last: RefCell<LastDevice>,
+    last_status: RefCell<Option<Status>>,
+    starting: Cell<bool>,
+    started_services: Cell<bool>,
+    was_connected: Cell<bool>,
+    init_ui_theme: Rc<dyn Fn()>,
+    ui: RefCell<Option<Rc<Ui>>>,
+}
+
+impl AppController {
+    pub fn new(app: &adw::Application, init_ui_theme: Rc<dyn Fn()>) -> Rc<Self> {
+        Rc::new(Self {
+            app: app.clone(),
+            hold: RefCell::default(),
+            daemon_ctl: Rc::default(),
+            tray: Rc::default(),
+            last: RefCell::new(lastdevice::load()),
+            last_status: RefCell::default(),
+            starting: Cell::new(false),
+            started_services: Cell::new(false),
+            was_connected: Cell::new(false),
+            init_ui_theme,
+            ui: RefCell::default(),
+        })
+    }
+
+    fn ensure_background_services(self: &Rc<Self>) {
+        if self.started_services.replace(true) {
+            return;
+        }
+        *self.hold.borrow_mut() = Some(self.app.hold());
+        if let Some((tray, commands)) = tray::Tray::spawn() {
+            *self.tray.borrow_mut() = Some(tray);
+            let weak = Rc::downgrade(self);
+            glib::spawn_future_local(async move {
+                while let Ok(cmd) = commands.recv().await {
+                    let Some(ctrl) = weak.upgrade() else { break };
+                    ctrl.handle_tray_command(cmd);
+                }
+            });
+        }
+        let events = daemon::subscribe();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Ok(event) = events.recv().await {
+                let Some(ctrl) = weak.upgrade() else { break };
+                ctrl.handle_daemon_event(event);
+            }
+        });
+        let daemon_ctl = self.daemon_ctl.clone();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            if let Ok((daemon, started)) = gio::spawn_blocking(Daemon::ensure_running).await {
+                *daemon_ctl.borrow_mut() = daemon;
+                if started {
+                    if let Some(ctrl) = weak.upgrade() {
+                        if let Some(ui) = ctrl.ui.borrow().as_ref().cloned() {
+                            ui.begin_starting();
+                        } else {
+                            ctrl.starting.set(true);
+                            ctrl.refresh_tray();
+                            let weak2 = Rc::downgrade(&ctrl);
+                            glib::timeout_add_local_once(Duration::from_secs(20), move || {
+                                if let Some(c) = weak2.upgrade() {
+                                    c.starting.set(false);
+                                    if c.ui.borrow().is_none() {
+                                        c.refresh_tray();
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        });
+        self.refresh_tray();
+    }
+
+    pub fn activate(self: &Rc<Self>, show_window: bool) {
+        self.ensure_background_services();
+        if show_window {
+            self.ensure_ui().present();
+        }
+    }
+
+    fn ensure_ui(self: &Rc<Self>) -> Rc<Ui> {
+        if let Some(ui) = self.ui.borrow().as_ref() {
+            return ui.clone();
+        }
+        (self.init_ui_theme)();
+        let ui = Ui::new(&self.app);
+        ui.start_with_shared(self.daemon_ctl.clone(), self.tray.clone());
+        if let Some(status) = self.last_status.borrow().clone() {
+            ui.apply_status(status);
+        } else if self.starting.get() {
+            ui.begin_starting();
+        }
+        *self.ui.borrow_mut() = Some(ui.clone());
+        self.hold.borrow_mut().take();
+        ui
+    }
+
+    fn tray_state(&self) -> tray::State {
+        if self.starting.get() {
+            return tray::State::Starting;
+        }
+        match self.last_status.borrow().as_ref() {
+            Some(s) if s.connected => tray::State::Connected,
+            Some(_) => tray::State::Disconnected,
+            None => tray::State::DaemonDown,
+        }
+    }
+
+    fn refresh_tray(&self) {
+        let state = self.tray_state();
+        let telemetry = tray_telemetry(state, self.last_status.borrow().as_ref(), &self.last.borrow());
+        if let Some(tray) = self.tray.borrow().as_ref() {
+            tray.set(state, false, telemetry);
+        }
+    }
+
+    fn handle_daemon_event(self: &Rc<Self>, event: Event) {
+        if let Some(ui) = self.ui.borrow().as_ref().cloned() {
+            ui.handle_daemon_event(event);
+            return;
+        }
+        match event {
+            Event::Status(status) => {
+                self.starting.set(false);
+                {
+                    let mut last = self.last.borrow_mut();
+                    last.absorb(&status);
+                    if status.connected {
+                        last.last_connected = Some(lastdevice::now_secs());
+                    }
+                }
+                self.was_connected.set(status.connected);
+                let connected = status.connected;
+                *self.last_status.borrow_mut() = Some(*status);
+                self.refresh_tray();
+                // Keep SFTP folder sharing / auto-mount active even before the window opens.
+                let files_prefs = prefs::load().files;
+                if connected && (files_prefs.share || files_prefs.auto_mount) {
+                    let _ = self.ensure_ui();
+                }
+            }
+            Event::Down => {
+                *self.last_status.borrow_mut() = None;
+                if self.was_connected.replace(false) {
+                    let mut last = self.last.borrow_mut();
+                    last.last_connected = Some(lastdevice::now_secs());
+                    if let Err(e) = lastdevice::save(&last) {
+                        eprintln!("smartconnect-gui: could not save the last device: {e}");
+                    }
+                }
+                self.refresh_tray();
+            }
+            Event::CrossControlRequested => {
+                let ui = self.ensure_ui();
+                ui.present();
+                ui.switch_tab("display");
+                ui.cross.refresh();
+            }
+        }
+    }
+
+    fn handle_tray_command(self: &Rc<Self>, command: tray::Command) {
+        if let Some(ui) = self.ui.borrow().as_ref().cloned() {
+            ui.handle_tray_command(command);
+            return;
+        }
+        match command {
+            tray::Command::Quit => {
+                if self.was_connected.replace(false) {
+                    let mut last = self.last.borrow_mut();
+                    last.last_connected = Some(lastdevice::now_secs());
+                    let _ = lastdevice::save(&last);
+                }
+                self.daemon_ctl.borrow_mut().stop();
+                self.hold.borrow_mut().take();
+                self.app.quit();
+            }
+            tray::Command::Connect => {
+                gio::spawn_blocking(|| {
+                    let _ = daemon::command("connect");
+                });
+            }
+            tray::Command::Disconnect => {
+                gio::spawn_blocking(|| {
+                    let _ = daemon::command("disconnect");
+                });
+            }
+            other => {
+                let ui = self.ensure_ui();
+                ui.handle_tray_command(other);
+            }
+        }
+    }
+
+    pub fn shutdown(&self) {
+        if let Some(ui) = self.ui.borrow().as_ref() {
+            ui.shutdown();
+        } else if self.was_connected.replace(false) {
+            let mut last = self.last.borrow_mut();
+            last.last_connected = Some(lastdevice::now_secs());
+            let _ = lastdevice::save(&last);
         }
     }
 }
