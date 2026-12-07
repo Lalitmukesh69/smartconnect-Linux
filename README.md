@@ -16,7 +16,7 @@ Unofficial Motorola Smart Connect and Ready For desktop companion for Linux (Way
 </div>
 
 <p align="center">
-  <img src="docs/media/demo.webp" width="840" alt="Smart Connect for Linux walkthrough: Phone telemetry, Apps, Display, Files, Notifications, Command Palette, and app streaming">
+  <img src="Media/main%20smart%20connect%200.3.0.gif" width="840" alt="Smart Connect for Linux walkthrough: Phone telemetry, Apps, Display, Webcam, Files, Notifications, and Settings">
 </p>
 
 Smart Connect for Linux connects directly to Motorola's stock **Smart Connect** app (formerly **Ready For**) over local Wi-Fi and Bluetooth LE. Your phone recognizes your Linux desktop the same way it recognizes Motorola's official Windows companion, giving Motorola owners a dedicated alternative on Linux beyond basic notification relays.
@@ -30,8 +30,23 @@ Follow the interactive [installation website](https://lalitmukesh69.github.io/sm
 </p>
 
 - **Works with Motorola's native Smart Connect app right away**: Pair via QR code directly with the stock Motorola Smart Connect (formerly Ready For) Android app over local Wi-Fi and Bluetooth LE, with automatic reconnect and no root, ADB, or extra Android apps required.
+
+<p align="center">
+  <img src="Media/smart%20connect%20for%20linux%20app%20streaming%20demo.gif" width="840" alt="Screen mirroring and individual Android app streaming demo in Smart Connect for Linux">
+</p>
+
 - **Screen mirroring and individual app streaming**: Stream your full Android screen or run individual phone apps in separate Linux desktop windows over low-latency WebRTC H.264, with mouse and keyboard input.
+
+<p align="center">
+  <img src="Media/Wireless%20second%20monitor%200.3.0.gif" width="840" alt="Wireless second monitor demo in Smart Connect for Linux">
+</p>
+
 - **Wireless second monitor**: Extend or duplicate your Linux desktop onto your phone or tablet on GNOME, KDE Plasma, Hyprland, sway, or niri, with touch input and an on-screen keyboard.
+
+<p align="center">
+  <img src="Media/Cross%20Control%20(mouse%20and%20keyboard%20sharing)%200.3.0.gif" width="840" alt="Cross Control mouse and keyboard sharing demo in Smart Connect for Linux">
+</p>
+
 - **Cross Control (mouse and keyboard sharing)**: Push your cursor past a chosen monitor edge to control and type directly on your phone.
 
 <p align="center">
