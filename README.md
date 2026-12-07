@@ -41,7 +41,16 @@ Follow the interactive [installation website](https://lalitmukesh69.github.io/sm
   </p>
 
 - **Phone storage mount and PC folder sharing**: Mount `/sdcard` into your Linux file manager at `~/Phone` over FUSE (`smartconnect-files`), and share local PC directories back to your phone.
+
+  <p align="center">
+    <img src="Media/Phone%20storage%20mount%20and%20PC%20folder%20sharing%200.3.0.gif" width="760" alt="Phone storage mount and PC folder sharing demo in Smart Connect for Linux">
+  </p>
+
 - **Notifications and quick reply**: Mirror phone notifications to FreeDesktop notification daemons with inline text replies, action buttons (*Mark as read*, *Archive*, *Pause*), and per-app mute.
+
+  <p align="center">
+    <img src="Media/Notifications%20and%20quick%20reply%200.3.0.gif" width="760" alt="Notifications and quick reply demo in Smart Connect for Linux">
+  </p>
 - **Two-way clipboard sync**: Sync plain text between Linux (`wl-clipboard` or GNOME Xwayland) and Android while skipping password-manager entries.
 - **Native desktop app and tray integration**: GTK4 / libadwaita app with a 4-column phone app grid, `Ctrl+K` Command Palette, live StatusNotifierItem tray tooltip telemetry (connection status, battery, charging, Wi-Fi, cellular signal, Bluetooth), and an optional [Noctalia Shell plugin](docs/installation.md#noctalia-plugin).
 
