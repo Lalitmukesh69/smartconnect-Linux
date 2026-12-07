@@ -25,38 +25,39 @@ Follow the interactive [installation website](https://lalitmukesh69.github.io/sm
 
 ## Features
 
+<p align="center">
+  <img src="Media/paring%20demo%20smartconnect%20for%20linux%200.3.0.gif" width="760" alt="Smart Connect for Linux pairing and auto-connect demo with the native Motorola Smart Connect app">
+</p>
+
 - **Works with Motorola's native Smart Connect app right away**: Pair via QR code directly with the stock Motorola Smart Connect (formerly Ready For) Android app over local Wi-Fi and Bluetooth LE, with automatic reconnect and no root, ADB, or extra Android apps required.
-
-  <p align="center">
-    <img src="Media/paring%20demo%20smartconnect%20for%20linux%200.3.0.gif" width="760" alt="Smart Connect for Linux pairing and auto-connect demo with the native Motorola Smart Connect app">
-  </p>
-
 - **Screen mirroring and individual app streaming**: Stream your full Android screen or run individual phone apps in separate Linux desktop windows over low-latency WebRTC H.264, with mouse and keyboard input.
 - **Wireless second monitor**: Extend or duplicate your Linux desktop onto your phone or tablet on GNOME, KDE Plasma, Hyprland, sway, or niri, with touch input and an on-screen keyboard.
 - **Cross Control (mouse and keyboard sharing)**: Push your cursor past a chosen monitor edge to control and type directly on your phone.
+
+<p align="center">
+  <img src="Media/webcam%20demo%200.3.0.gif" width="760" alt="Phone camera as Linux webcam demo in Smart Connect for Linux">
+</p>
+
 - **Phone camera as Linux webcam**: Expose your phone's front or rear camera (with live lens switch, torch, and zoom) as a native PipeWire camera node or a `v4l2loopback` virtual camera (`/dev/video*`) for Zoom, Meet, Teams, Slack, browsers, and OBS, from the *Webcam* tab (`Ctrl+6`) or Noctalia tile.
 
-  <p align="center">
-    <img src="Media/webcam%20demo%200.3.0.gif" width="760" alt="Phone camera as Linux webcam demo in Smart Connect for Linux">
-  </p>
+<p align="center">
+  <img src="Media/Phone%20storage%20mount%20and%20PC%20folder%20sharing%200.3.0.gif" width="760" alt="Phone storage mount and PC folder sharing demo in Smart Connect for Linux">
+</p>
 
 - **Phone storage mount and PC folder sharing**: Mount `/sdcard` into your Linux file manager at `~/Phone` over FUSE (`smartconnect-files`), and share local PC directories back to your phone.
 
-  <p align="center">
-    <img src="Media/Phone%20storage%20mount%20and%20PC%20folder%20sharing%200.3.0.gif" width="760" alt="Phone storage mount and PC folder sharing demo in Smart Connect for Linux">
-  </p>
+<p align="center">
+  <img src="Media/Notifications%20and%20quick%20reply%200.3.0.gif" width="760" alt="Notifications and quick reply demo in Smart Connect for Linux">
+</p>
 
 - **Notifications and quick reply**: Mirror phone notifications to FreeDesktop notification daemons with inline text replies, action buttons (*Mark as read*, *Archive*, *Pause*), and per-app mute.
-
-  <p align="center">
-    <img src="Media/Notifications%20and%20quick%20reply%200.3.0.gif" width="760" alt="Notifications and quick reply demo in Smart Connect for Linux">
-  </p>
 - **Two-way clipboard sync**: Sync plain text between Linux (`wl-clipboard` or GNOME Xwayland) and Android while skipping password-manager entries.
-- **Native desktop app and tray integration**: GTK4 / libadwaita app with a 4-column phone app grid, `Ctrl+K` Command Palette, live StatusNotifierItem tray tooltip telemetry (connection status, battery, charging, Wi-Fi, cellular signal, Bluetooth), and an optional [Noctalia Shell plugin](docs/installation.md#noctalia-plugin).
 
-  <p align="center">
-    <img src="Media/Native%20desktop%20app%20and%20tray%20integration%20demo%200.3.0.gif" width="760" alt="Native desktop app and StatusNotifierItem tray telemetry demo in Smart Connect for Linux">
-  </p>
+<p align="center">
+  <img src="Media/Native%20desktop%20app%20and%20tray%20integration%20demo%200.3.0.gif" width="760" alt="Native desktop app and StatusNotifierItem tray telemetry demo in Smart Connect for Linux">
+</p>
+
+- **Native desktop app and tray integration**: GTK4 / libadwaita app with a 4-column phone app grid, `Ctrl+K` Command Palette, live StatusNotifierItem tray tooltip telemetry (connection status, battery, charging, Wi-Fi, cellular signal, Bluetooth), and an optional [Noctalia Shell plugin](docs/installation.md#noctalia-plugin).
 
 ## Feature Status & Compatibility
 
