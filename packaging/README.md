@@ -9,6 +9,8 @@ and the Noctalia (Quickshell) panel plugin. `install.sh` copies this file to
 | File | What it is |
 |---|---|
 | `install.sh`, `uninstall.sh` (+ `common.sh`) | Per-user install from the checkout |
+| `make-release.sh` | Builds the standalone GUI and full-bundle release assets for the host architecture into `dist/` |
+| `prebuilt-install.sh` | Per-user installer copied into the full release bundle as `install.sh` |
 | `systemd/smartconnectd.service` | The user unit |
 | `appimage/make-appimage.sh` (+ `build-in-container.sh`, `AppRun.sh`) | Builds the AppImage in an Arch container (see docs/installation.md#appimage) |
 | `flatpak/make-flatpak.sh` (+ `dev.smartconnect.Linux.json`, `dev.smartconnect.Linux.metainfo.xml`, `Containerfile`) | Builds the standalone Flatpak bundle (.flatpak) on GNOME 50 with bundled `wl-clipboard`, `avahi` tools, and `xkbcli` (see docs/installation.md#flatpak) |
@@ -47,6 +49,17 @@ and the Noctalia (Quickshell) panel plugin. `install.sh` copies this file to
 It never runs `sudo` and refuses to run as root. Re-run it after pulling changes; the plugin's
 settings are kept. Remove everything with `./packaging/uninstall.sh` (same `--prefix`;
 `--purge` also deletes pairings, identity, preferences and caches; `--dry-run` lists what would go).
+
+## Release assets
+
+`./packaging/make-release.sh [--arch aarch64] [--no-build]` builds the files attached to a GitHub
+release: `dist/smartconnect-gui-<arch>` (the standalone GUI the in-app updater replaces)
+and `dist/smartconnect-linux-<version>-<arch>.tar.gz` (all eight binaries, the systemd user unit,
+launchers, icons, documentation and the Noctalia plugin, plus a prebuilt `install.sh`). Every file
+gets a `.sha256` companion. On x86_64 the legacy bare `smartconnect-gui` asset is written too, so
+older updaters and the website's `curl` command keep working. `--arch` exists for CI; by default the
+host architecture is used. `.github/workflows/release.yml` runs this on native x86_64 and aarch64
+runners when a release is published.
 
 Arch Linux: `cd packaging/arch && makepkg -si` builds a package from this checkout instead (binaries
 in `/usr/bin`, the plugin in `/usr/share/smartconnect-linux/` for each user to copy). `./packaging/arch/make-arch.sh --srcinfo-only` regenerates `.SRCINFO` metadata in `packaging/arch/aur/` inside an Arch container without running a full build.

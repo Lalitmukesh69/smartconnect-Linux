@@ -91,13 +91,14 @@ Key: ✅ verified on a physical Motorola phone · 🟡 implemented and unit/mock
 
 ### Supported Environments
 
-- **Distributions**: Fedora, Ubuntu, Debian, and Arch Linux (source installer, local `.flatpak`, and portable `.AppImage`).
+- **Distributions**: Fedora, Ubuntu, Debian, and Arch Linux (source installer, prebuilt release bundles, local `.flatpak`, and portable `.AppImage`).
+- **Architectures**: `x86_64` and `aarch64` (Apple Silicon Macs running Linux, Raspberry Pi 4/5, and other ARM64 machines), with architecture-aware in-app updates.
 - **Compositors & Desktops**: GNOME 46+, KDE Plasma 6+, Hyprland, sway, and niri (with `vkms` for virtual displays and built-in PipeWire camera support for webcam).
 - **Phones**: Tested with Motorola Edge 50 series and Edge 60 Stylus running stock Smart Connect (09.0.3+), and compatible with Motorola phones that ship stock Smart Connect or Ready For.
 
 ## Quick Start (Install from Source)
 
-> GitHub Releases currently publishes the standalone `smartconnect-gui` binary, which requires `smartconnectd` and its helpers. Use the source installer below for a complete setup, or build a Flatpak or AppImage locally.
+> GitHub Releases publishes architecture-specific standalone `smartconnect-gui` binaries (`x86_64` and `aarch64`) and a full prebuilt bundle for each architecture. The standalone GUI requires an existing `smartconnectd` and helpers; use the [full prebuilt bundle](docs/installation.md#prebuilt-release-bundles-x86_64-and-aarch64) or the source installer below for a complete setup.
 
 1. Install build and runtime dependencies (Rust 1.88 or newer, GTK4, libadwaita, GStreamer with WebRTC and libnice, Avahi, BlueZ, `wl-clipboard`, and `fuse3`) listed for your distribution in the [installation guide](docs/installation.md#packages) or on the [installation website](https://lalitmukesh69.github.io/smartconnect-Linux/).
 2. Enable mDNS discovery and Bluetooth:
