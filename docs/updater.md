@@ -43,11 +43,16 @@ The updater inspects its execution environment and applies the appropriate strat
 
 | Environment | Update Mechanism |
 |---|---|
-| **Portable Sharun Bundle** (`~/.local/opt/smartconnect-linux/`) | Downloads `smartconnect-gui` and atomically replaces `shared/bin/smartconnect-gui`. |
-| **User Direct Binary** (`~/.local/bin/`) | Downloads `smartconnect-gui` and atomically replaces `~/.local/bin/smartconnect-gui`. |
+| **Portable Sharun Bundle** (`~/.local/opt/smartconnect-linux/`) | Downloads `smartconnect-gui-<arch>` (or the legacy bare `smartconnect-gui` on x86_64) and atomically replaces `shared/bin/smartconnect-gui`. |
+| **User Direct Binary** (`~/.local/bin/`) | Downloads `smartconnect-gui-<arch>` (or the legacy bare `smartconnect-gui` on x86_64) and atomically replaces `~/.local/bin/smartconnect-gui`. |
 | **AppImage** | Detects `$APPIMAGE` environment variable and replaces the running `.AppImage` file. |
 | **Flatpak** | Container is read-only: displays guidance to run `flatpak update dev.smartconnect.Linux`. |
 | **System Package** (`/usr/bin/`) | Root-owned binary: displays guidance to use your system package manager (e.g. `yay -S smartconnect-linux`). |
+
+Release assets are architecture-specific: `smartconnect-gui-x86_64` and `smartconnect-gui-aarch64`.
+The updater prefers the asset for the running architecture. On ARM64 it never falls back to the
+legacy bare `smartconnect-gui` asset, because that name is the x86_64 build; when a release has no
+matching asset, the dialog reports **No binary asset** instead of installing the wrong executable.
 
 ---
 

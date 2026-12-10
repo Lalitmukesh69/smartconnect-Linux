@@ -204,16 +204,43 @@ pub fn is_newer_version(current: &str, tag: &str, name: &str) -> bool {
     }
 }
 
+/// The CPU architecture used in release asset names (`x86_64`, `aarch64`, …).
+pub fn current_arch() -> &'static str {
+    std::env::consts::ARCH
+}
+
+/// Picks the standalone `smartconnect-gui` binary for `arch`.
+///
+/// Release assets are named `smartconnect-gui-<arch>`. Older x86_64 releases used the bare
+/// `smartconnect-gui`, so accept that only on x86_64; installing it on aarch64 would replace the
+/// GUI with an x86_64 executable.
+fn gui_asset_for_arch<'a>(release: &'a ReleaseInfo, arch: &str) -> Option<&'a ReleaseAsset> {
+    let preferred = format!("smartconnect-gui-{arch}");
+    if let Some(asset) = release.assets.iter().find(|a| a.name == preferred) {
+        return Some(asset);
+    }
+    if arch == "x86_64" {
+        return release.assets.iter().find(|a| a.name == "smartconnect-gui");
+    }
+    None
+}
+
 /// Selects the best compatible release asset for the target install environment.
 pub fn select_asset<'a>(release: &'a ReleaseInfo, target: &InstallTarget) -> Option<&'a ReleaseAsset> {
+    select_asset_for_arch(release, target, current_arch())
+}
+
+fn select_asset_for_arch<'a>(
+    release: &'a ReleaseInfo,
+    target: &InstallTarget,
+    arch: &str,
+) -> Option<&'a ReleaseAsset> {
     match target {
         InstallTarget::AppImage(_) => {
             release.assets.iter().find(|a| a.name.to_lowercase().ends_with(".appimage"))
         }
         InstallTarget::SharunShared(_) | InstallTarget::DirectBinary(_) => {
-            release.assets.iter().find(|a| a.name == "smartconnect-gui")
-                .or_else(|| release.assets.iter().find(|a| a.name.contains("smartconnect-gui") && !a.name.ends_with(".sha256")))
-                .or_else(|| release.assets.iter().find(|a| a.name.ends_with(".tar.gz") || a.name.ends_with(".AppImage")))
+            gui_asset_for_arch(release, arch)
         }
         _ => release.assets.first(),
     }
@@ -1088,25 +1115,60 @@ mod tests {
         assert!(formatted.contains("• Feature 1"));
     }
 
-    #[test]
-    fn asset_selection_matches_target() {
-        let release = ReleaseInfo {
-            tag_name: "v0.2.0".into(),
-            name: "Release 0.2.0".into(),
+    fn release_with_assets(names: &[&str]) -> ReleaseInfo {
+        ReleaseInfo {
+            tag_name: "v0.4.0".into(),
+            name: "Release 0.4.0".into(),
             body: "".into(),
             published_at: "".into(),
             html_url: "".into(),
-            assets: vec![
-                ReleaseAsset { name: "smartconnect-gui".into(), size: 5000, browser_download_url: "http://example.com/bin".into() },
-                ReleaseAsset { name: "SmartConnect.AppImage".into(), size: 8000, browser_download_url: "http://example.com/appimage".into() },
-            ],
-        };
+            assets: names
+                .iter()
+                .map(|name| ReleaseAsset {
+                    name: (*name).into(),
+                    size: 5000,
+                    browser_download_url: format!("http://example.com/{name}"),
+                })
+                .collect(),
+        }
+    }
 
+    #[test]
+    fn asset_selection_matches_target_and_arch() {
+        let release = release_with_assets(&[
+            "smartconnect-gui-x86_64",
+            "smartconnect-gui-aarch64",
+            "smartconnect-gui",
+            "SmartConnect.AppImage",
+        ]);
         let direct = InstallTarget::DirectBinary(PathBuf::from("/usr/local/bin/smartconnect-gui"));
-        assert_eq!(select_asset(&release, &direct).unwrap().name, "smartconnect-gui");
+
+        assert_eq!(
+            select_asset_for_arch(&release, &direct, "x86_64").unwrap().name,
+            "smartconnect-gui-x86_64"
+        );
+        assert_eq!(
+            select_asset_for_arch(&release, &direct, "aarch64").unwrap().name,
+            "smartconnect-gui-aarch64"
+        );
 
         let appimage = InstallTarget::AppImage(PathBuf::from("/home/user/SmartConnect.AppImage"));
-        assert_eq!(select_asset(&release, &appimage).unwrap().name, "SmartConnect.AppImage");
+        assert_eq!(
+            select_asset_for_arch(&release, &appimage, "x86_64").unwrap().name,
+            "SmartConnect.AppImage"
+        );
+    }
+
+    #[test]
+    fn legacy_x86_64_asset_is_not_used_on_other_arches() {
+        let release = release_with_assets(&["smartconnect-gui"]);
+        let direct = InstallTarget::DirectBinary(PathBuf::from("/usr/local/bin/smartconnect-gui"));
+
+        assert_eq!(
+            select_asset_for_arch(&release, &direct, "x86_64").unwrap().name,
+            "smartconnect-gui"
+        );
+        assert!(select_asset_for_arch(&release, &direct, "aarch64").is_none());
     }
 
     #[test]

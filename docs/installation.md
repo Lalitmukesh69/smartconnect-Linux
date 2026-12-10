@@ -4,6 +4,7 @@ This page covers what to install, how to build and install everything, how to ru
 systemd user service, which firewall ports to open, and how to set up the optional front-ends. The
 [README quick start](../README.md#quick-start) is the short version.
 
+- [Prebuilt release bundles](#prebuilt-release-bundles-x86_64-and-aarch64): download, no Rust toolchain
 - [Flatpak](#flatpak): easiest sandbox install, single-file bundle or Flathub
 - [AppImage](#appimage): portable single file, any distribution, nothing to build
 - [What you need](#what-you-need)
@@ -15,6 +16,48 @@ systemd user service, which firewall ports to open, and how to set up the option
 - [Noctalia plugin](#noctalia-plugin) · [GTK app](#gtk-app) · [Quick-reply window](#quick-reply-window)
 - [Optional: vkms and v4l2loopback](#optional-kernel-modules)
 - [Updating and uninstalling](#updating-and-uninstalling)
+
+## Prebuilt release bundles (x86_64 and aarch64)
+
+GitHub releases attach release assets for both `x86_64` and `aarch64` (Apple Silicon Macs running
+Linux, Raspberry Pi 4/5, and other ARM64 machines):
+
+- `smartconnect-gui-<arch>` — the standalone GTK app the in-app updater replaces.
+- `smartconnect-linux-<version>-<arch>.tar.gz` — all eight programs, the `smartconnectd` systemd
+  user unit, launchers, icons, documentation, the Noctalia plugin, and an `install.sh` that needs
+  no Rust toolchain.
+
+Download the full bundle and install it for the current user (no `sudo`):
+
+```sh
+version=<version>                 # for example 0.4.0
+arch=$(uname -m)                  # x86_64 or aarch64
+curl -fLO "https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v$version/smartconnect-linux-$version-$arch.tar.gz"
+curl -fLO "https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v$version/smartconnect-linux-$version-$arch.tar.gz.sha256"
+sha256sum -c "smartconnect-linux-$version-$arch.tar.gz.sha256"
+tar -xzf "smartconnect-linux-$version-$arch.tar.gz"
+cd "smartconnect-linux-$version-$arch"
+./install.sh --enable
+```
+
+`install.sh` copies the programs to `~/.local/bin`, adds the launcher and icons, installs the
+systemd user unit, copies the Noctalia plugin when `~/.config/noctalia` exists, and with `--enable`
+enables and starts `smartconnectd`. Use `--prefix DIR` for another prefix or `--no-plugin` to skip
+the plugin. The runtime packages from [What you need](#what-you-need) and [Packages](#packages)
+are still required.
+
+To replace only the GTK app (for example after installing the helpers from source), download the
+asset for your architecture instead of the bare name used by older releases:
+
+```sh
+arch=$(uname -m)
+curl -fLO "https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v$version/smartconnect-gui-$arch"
+chmod +x "smartconnect-gui-$arch"
+install -m755 "smartconnect-gui-$arch" ~/.local/bin/smartconnect-gui
+```
+
+The in-app updater picks `smartconnect-gui-aarch64` on ARM64 and `smartconnect-gui-x86_64` on
+x86_64 (falling back to the legacy bare `smartconnect-gui` on x86_64 only).
 
 ## Flatpak
 

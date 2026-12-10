@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ## [Unreleased]
 
+### Added
+
+- aarch64 release builds: added `.github/workflows/release.yml` and `packaging/make-release.sh`, which build the full workspace on native x86_64 and aarch64 runners and attach `smartconnect-gui-<arch>` plus a complete `smartconnect-linux-<version>-<arch>.tar.gz` bundle (binaries, systemd unit, launchers, icons and Noctalia plugin) to the GitHub release. The bundle includes `packaging/prebuilt-install.sh` as `install.sh` for a per-user install without Rust or build dependencies.
+
+### Fixed
+
+- In-app updates on aarch64: `smartconnect-gui` now selects `smartconnect-gui-aarch64` on ARM instead of falling back to the x86_64 `smartconnect-gui` asset. The legacy bare x86_64 asset name is still accepted on x86_64 only, and generic `.tar.gz` fallbacks are no longer selected as a replacement executable.
+
 ## [0.3.0] - 2026-12-06
 
 ### Changed
