@@ -354,7 +354,7 @@ impl Rtc {
         }
         logln!("video arriving: {caps}");
         let desc = format!(
-            "queue ! rtph264depay ! h264parse ! {} name=dec ! {}",
+            "queue max-size-buffers=16 max-size-bytes=4194304 max-size-time=500000000 ! rtph264depay ! h264parse ! {} name=dec ! {}",
             pick_decoder(),
             output_chain(&self.out, self.size)
         );

@@ -244,17 +244,27 @@ fn main() -> Result<()> {
         libc::signal(libc::SIGINT, on_signal as *const () as usize);
         libc::signal(libc::SIGTERM, on_signal as *const () as usize);
     }
-    let backend = match opts.backend {
-        Backend::Auto if layer::available() => Backend::LayerShell,
-        Backend::Auto => Backend::Portal,
-        b => b,
-    };
-    println!("backend: {}", if backend == Backend::Portal { "InputCapture portal" } else { "layer-shell" });
+    println!(
+        "backend: {}",
+        match opts.backend {
+            Backend::Portal => "InputCapture portal",
+            Backend::LayerShell => "layer-shell",
+            Backend::Auto => "auto (layer-shell if available)",
+        }
+    );
     println!("phone on the {:?} edge, span {:.2}..{:.2}", opts.edge, opts.span.0, opts.span.1);
+    let backend = opts.backend;
     let core = Core::new(opts, Daemon::connect()?);
     match backend {
         Backend::Portal => portal::run(core),
-        _ => layer::run(core),
+        Backend::LayerShell => layer::run(core),
+        Backend::Auto => match layer::try_run(core)? {
+            Ok(()) => Ok(()),
+            Err(core) => {
+                println!("backend: InputCapture portal (layer-shell unavailable)");
+                portal::run(core)
+            }
+        },
     }
 }
 

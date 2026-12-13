@@ -243,22 +243,39 @@ impl ShmBuf {
         Ok(ShmBuf { key, _fd: fd, ptr, len, pool, buffer })
     }
 
-    /// The frame as tightly packed rows (4 bytes per pixel), flipped when the compositor says so.
-    fn to_gst(&self, y_invert: bool) -> Result<gst::Buffer> {
+    /// Copies rows into a pooled `gst::Buffer` (reusing pre-allocated memory across frames, or
+    /// allocating only when all pool buffers are in flight downstream).
+    fn to_gst(&self, y_invert: bool, pool: Option<&gst::BufferPool>) -> Result<gst::Buffer> {
         let (_, w, h, stride) = self.key;
         let (row, stride, h) = (w as usize * 4, stride as usize, h as usize);
+        let need = row * h;
         // SAFETY: the mapping is `len` bytes long and stays mapped while `self` lives.
         let src = unsafe { std::slice::from_raw_parts(self.ptr as *const u8, self.len) };
-        let mut buf = gst::Buffer::with_size(row * h)?;
+        let params = gst::BufferPoolAcquireParams::with_flags(gst::BufferPoolAcquireFlags::DONTWAIT);
+        let mut buf = pool
+            .and_then(|p| p.acquire_buffer(Some(&params)).ok())
+            .filter(|b| b.size() >= need)
+            .unwrap_or_else(|| gst::Buffer::with_size(need).expect("alloc frame buffer"));
         {
             let mut map = buf.get_mut().context("new buffer")?.map_writable()?;
+            let dst = &mut map[..need];
             for y in 0..h {
                 let sy = if y_invert { h - 1 - y } else { y };
-                map[y * row..(y + 1) * row].copy_from_slice(&src[sy * stride..sy * stride + row]);
+                dst[y * row..(y + 1) * row].copy_from_slice(&src[sy * stride..sy * stride + row]);
             }
         }
+        buf.get_mut().context("resize buffer")?.set_size(need);
         Ok(buf)
     }
+}
+
+fn new_frame_pool(size: usize) -> Option<gst::BufferPool> {
+    let pool = gst::BufferPool::new();
+    let mut cfg = pool.config();
+    cfg.set_params(None, size as u32, 2, 6);
+    pool.set_config(cfg).ok()?;
+    pool.set_active(true).ok()?;
+    Some(pool)
 }
 
 impl Drop for ShmBuf {
@@ -343,6 +360,7 @@ fn run(name: &str, shared: &Shared, ready: std::sync::mpsc::Sender<Result<()>>) 
         })?;
 
     let mut buf: Option<ShmBuf> = None;
+    let mut gst_pool: Option<gst::BufferPool> = None;
     let mut last: Option<gst::Buffer> = None;
     let mut last_push = Instant::now();
     let mut ready = Some(ready);
@@ -374,7 +392,13 @@ fn run(name: &str, shared: &Shared, ready: std::sync::mpsc::Sender<Result<()>>) 
         let (format, w, h, _) = key;
         let gfmt = gst_format(format).ok_or_else(|| anyhow!("unsupported screencopy format {format:?}"))?;
         if buf.as_ref().is_none_or(|b| b.key != key) {
-            buf = Some(ShmBuf::new(&shm, &qh, key)?);
+            let new_buf = ShmBuf::new(&shm, &qh, key)?;
+            let packed = (key.1 as usize) * (key.2 as usize) * 4;
+            if let Some(old_pool) = gst_pool.take() {
+                let _ = old_pool.set_active(false);
+            }
+            gst_pool = new_frame_pool(packed);
+            buf = Some(new_buf);
             immediate = true;
             let caps = format!("video/x-raw,format={gfmt},width={w},height={h},framerate=0/1");
             if shared.format.lock().unwrap().replace((gfmt, w, h)).is_some() {
@@ -400,7 +424,7 @@ fn run(name: &str, shared: &Shared, ready: std::sync::mpsc::Sender<Result<()>>) 
         if state.frame.ready {
             failures = 0;
             immediate = false;
-            let g = b.to_gst(state.frame.y_invert)?;
+            let g = b.to_gst(state.frame.y_invert, gst_pool.as_ref())?;
             push(shared, &g);
             last = Some(g);
             last_push = Instant::now();
@@ -409,6 +433,9 @@ fn run(name: &str, shared: &Shared, ready: std::sync::mpsc::Sender<Result<()>>) 
         if let Some(rest) = FRAME_INTERVAL.checked_sub(started.elapsed()) {
             std::thread::sleep(rest);
         }
+    }
+    if let Some(old_pool) = gst_pool.take() {
+        let _ = old_pool.set_active(false);
     }
     let _ = conn.flush();
     Ok(())

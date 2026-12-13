@@ -39,20 +39,10 @@ use wayland_protocols::wp::{
         zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
         zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
     },
+    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 
 use crate::core::{Action, Core, Edge};
-
-/// True when the compositor at `$WAYLAND_DISPLAY` offers wlr-layer-shell.
-pub fn available() -> bool {
-    let Ok(conn) = Connection::connect_to_env() else {
-        return false;
-    };
-    let Ok((globals, _queue)) = registry_queue_init::<App>(&conn) else {
-        return false;
-    };
-    globals.contents().with_list(|list| list.iter().any(|g| g.interface == "zwlr_layer_shell_v1"))
-}
 
 struct App {
     core: Core,
@@ -66,6 +56,9 @@ struct App {
     constraints: Option<ZwpPointerConstraintsV1>,
     rel_mgr: Option<ZwpRelativePointerManagerV1>,
     inhibit_mgr: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
+    viewporter: Option<WpViewporter>,
+    strip_vp: Option<WpViewport>,
+    overlay_vp: Option<WpViewport>,
 
     seat: Option<wl_seat::WlSeat>,
     pointer: Option<wl_pointer::WlPointer>,
@@ -96,6 +89,7 @@ struct App {
 impl App {
     fn create_strip(&mut self, qh: &QueueHandle<Self>) {
         let surface = self.compositor.create_surface(qh);
+        self.strip_vp = self.viewporter.as_ref().map(|v| v.get_viewport(&surface, qh, ()));
         let layer = self.layer_shell.create_layer_surface(qh, surface, Layer::Overlay, Some("smartconnect-crosscontrol-edge"), self.output.as_ref());
         let (anchor, size) = match self.core.opts.edge {
             Edge::Right => (Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM, (1, 0)),
@@ -113,14 +107,19 @@ impl App {
 
     fn attach_transparent(&mut self, which: u8, w: u32, h: u32) {
         let (w, h) = (w.max(1), h.max(1));
-        let Ok((buffer, canvas)) = self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888) else {
-            eprintln!("shm buffer {w}x{h} failed");
+        let vp = if which == 1 { self.strip_vp.as_ref() } else { self.overlay_vp.as_ref() };
+        let (bw, bh) = if vp.is_some() { (1, 1) } else { (w, h) };
+        let Ok((buffer, canvas)) = self.pool.create_buffer(bw as i32, bh as i32, bw as i32 * 4, wl_shm::Format::Argb8888) else {
+            eprintln!("shm buffer {bw}x{bh} failed");
             return;
         };
         canvas.fill(0);
+        if let Some(vp) = vp {
+            vp.set_destination(w as i32, h as i32);
+        }
         let layer = if which == 1 { self.strip.as_ref() } else { self.overlay.as_ref() };
         if let Some(layer) = layer {
-            layer.wl_surface().damage_buffer(0, 0, w as i32, h as i32);
+            layer.wl_surface().damage_buffer(0, 0, bw as i32, bh as i32);
             let _ = buffer.attach_to(layer.wl_surface());
             layer.commit();
         }
@@ -157,7 +156,8 @@ impl App {
 
         // Fullscreen transparent overlay with exclusive keyboard.
         let surface = self.compositor.create_surface(qh);
-        let layer = self.layer_shell.create_layer_surface(qh, surface, Layer::Overlay, Some("smartconnect-crosscontrol-grab"), self.output.as_ref());
+        self.overlay_vp = self.viewporter.as_ref().map(|v| v.get_viewport(&surface, qh, ()));
+        let layer = self.layer_shell.create_layer_surface(qh, surface, Layer::Overlay, Some("smartconnect-grab"), self.output.as_ref());
         layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
         layer.set_size(0, 0);
         layer.set_exclusive_zone(-1);
@@ -200,10 +200,19 @@ impl App {
         if let Some(i) = self.inhibitor.take() {
             i.destroy();
         }
+        if let Some(vp) = self.overlay_vp.take() {
+            vp.destroy();
+        }
         self.overlay = None; // drops → layer + surface destroyed
         self.overlay_size = (0, 0);
         self.locked = false;
         self.knock = 0.0;
+        if self.viewporter.is_none() {
+            // Drop any large fallback fullscreen SHM pool once control returns to PC.
+            if let Ok(small) = SlotPool::new(256, &self.shm) {
+                self.pool = small;
+            }
+        }
     }
 
     fn on_relative(&mut self, qh: &QueueHandle<Self>, dx: f64, dy: f64) {
@@ -411,7 +420,7 @@ macro_rules! ignore_events {
         }
     )*};
 }
-ignore_events!(ZwpPointerConstraintsV1, ZwpRelativePointerManagerV1, ZwpKeyboardShortcutsInhibitManagerV1, ZwpKeyboardShortcutsInhibitorV1);
+ignore_events!(ZwpPointerConstraintsV1, ZwpRelativePointerManagerV1, ZwpKeyboardShortcutsInhibitManagerV1, ZwpKeyboardShortcutsInhibitorV1, WpViewporter, WpViewport);
 
 fn bind_opt<I, U>(globals: &GlobalList, qh: &QueueHandle<App>) -> Option<I>
 where
@@ -427,14 +436,19 @@ where
     }
 }
 
-pub fn run(core: Core) -> Result<()> {
+/// Connects once to Wayland: runs layer-shell when present, else returns `Ok(Err(core))` so callers
+/// can fall back to `portal::run` without opening a duplicate Wayland display connection.
+pub fn try_run(core: Core) -> Result<std::result::Result<(), Core>> {
     let conn = Connection::connect_to_env().context("no Wayland display")?;
     let (globals, mut queue) = registry_queue_init::<App>(&conn)?;
     let qh = queue.handle();
+    let Ok(layer_shell) = LayerShell::bind(&globals, &qh) else {
+        return Ok(Err(core));
+    };
     let compositor = CompositorState::bind(&globals, &qh)?;
-    let layer_shell = LayerShell::bind(&globals, &qh).context("compositor lacks wlr-layer-shell (try --backend portal)")?;
     let shm = Shm::bind(&globals, &qh)?;
-    let pool = SlotPool::new(4096, &shm)?;
+    let viewporter = bind_opt::<WpViewporter, ()>(&globals, &qh);
+    let pool = SlotPool::new(if viewporter.is_some() { 256 } else { 4096 }, &shm)?;
 
     let mut app = App {
         core,
@@ -444,6 +458,9 @@ pub fn run(core: Core) -> Result<()> {
         constraints: bind_opt::<ZwpPointerConstraintsV1, ()>(&globals, &qh),
         rel_mgr: bind_opt::<ZwpRelativePointerManagerV1, ()>(&globals, &qh),
         inhibit_mgr: bind_opt::<ZwpKeyboardShortcutsInhibitManagerV1, ()>(&globals, &qh),
+        viewporter,
+        strip_vp: None,
+        overlay_vp: None,
         compositor,
         layer_shell,
         shm,
@@ -536,5 +553,12 @@ pub fn run(core: Core) -> Result<()> {
     app.leave("exit");
     app.core.shutdown();
     let _ = queue.roundtrip(&mut app);
-    Ok(())
+    Ok(Ok(()))
+}
+
+pub fn run(core: Core) -> Result<()> {
+    match try_run(core)? {
+        Ok(()) => Ok(()),
+        Err(_) => bail!("compositor lacks wlr-layer-shell (try --backend portal)"),
+    }
 }

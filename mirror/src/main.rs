@@ -242,8 +242,18 @@ struct SessionInfo {
     headless: bool,
 }
 
+static GST_INIT: std::sync::OnceLock<std::result::Result<(), String>> = std::sync::OnceLock::new();
+
+fn ensure_gst_init() -> Result<()> {
+    match GST_INIT.get_or_init(|| gst::init().map_err(|e| format!("{e:#}"))) {
+        Ok(()) => Ok(()),
+        Err(msg) => bail!("initializing GStreamer: {msg}"),
+    }
+}
+
 impl Session {
     fn new(info: SessionInfo, filter: ice::CandidateFilter, d: Arc<Daemon>) -> Result<Arc<Self>> {
+        ensure_gst_init()?;
         let SessionInfo { sid, pkg, user_id, cmp, shortcut_id, title, headless } = info;
         let pipeline = gst::Pipeline::with_name(&format!("session-{sid}"));
         let webrtc = gst::ElementFactory::make("webrtcbin").property_from_str("bundle-policy", "max-bundle").build()?;
@@ -314,7 +324,10 @@ impl Session {
     fn attach_decoder(self: &Arc<Self>, pad: &gst::Pad) -> Result<()> {
         if self.headless {
             // No window: keep the stream flowing (an unlinked pad would error the pipeline).
-            let bin = gst::parse::bin_from_description("queue ! fakesink sync=false async=false", true)?;
+            let bin = gst::parse::bin_from_description(
+                "queue max-size-buffers=2 max-size-bytes=65536 max-size-time=0 ! fakesink sync=false async=false",
+                true,
+            )?;
             self.pipeline.add(&bin)?;
             pad.link(&bin.static_pad("sink").context("fakesink bin has no sink pad")?)?;
             bin.sync_state_with_parent()?;
@@ -322,7 +335,7 @@ impl Session {
         }
         println!("[{}] video arriving: {:?}", self.sid, pad.current_caps().map(|c| c.to_string()));
         let desc = format!(
-            "queue ! rtph264depay ! h264parse ! {} ! videoconvert name=conv ! taginject name=tag ! {} name=sink sync=false",
+            "queue max-size-buffers=16 max-size-bytes=4194304 max-size-time=500000000 ! rtph264depay ! h264parse ! {} ! videoconvert name=conv ! taginject name=tag ! {} name=sink sync=false",
             pick_decoder(),
             pick_sink()
         );
@@ -781,6 +794,7 @@ struct Host {
     names: HashMap<String, String>,
     apps: Value,
     x11: Option<X11>,
+    x11_tried: bool,
     main_loop: glib::MainLoop,
 }
 
@@ -1119,7 +1133,6 @@ impl Host {
         }
         println!("app list: {} apps", apps.as_array().map_or(0, Vec::len));
         save_apps(&apps);
-        self.apps = apps;
         Ok(())
     }
 
@@ -1192,6 +1205,10 @@ impl Host {
             self.sessions.values().filter_map(|s| s.headless_due(now).map(|w| (s.sid, w))).collect();
         for (sid, why) in done {
             self.close_session(sid, why, true);
+        }
+        if !self.sessions.is_empty() && !self.x11_tried {
+            self.x11_tried = true;
+            self.x11 = X11::connect();
         }
         if let Some(x) = &self.x11 {
             for s in self.sessions.values() {
@@ -1505,7 +1522,9 @@ fn main() -> Result<()> {
         // SAFETY: single-threaded here, before GStreamer or any other thread starts.
         unsafe { std::env::set_var("GST_GL_WINDOW", "x11") };
     }
-    gst::init()?;
+    if mode != "--host" {
+        ensure_gst_init()?;
+    }
     let main_loop = glib::MainLoop::new(None, false);
 
     let (raw_tx, rx) = mpsc::channel::<Ev>();
@@ -1520,6 +1539,12 @@ fn main() -> Result<()> {
     let resize =
         is_host && (args.iter().any(|a| a == "--resize") || resize::enabled(env(resize::ENV_RESIZE).as_deref()));
     let background = is_host && actions::enabled(env(actions::ENV_BACKGROUND).as_deref());
+    let mut initial_names = HashMap::new();
+    for a in load_apps().as_array().into_iter().flatten() {
+        if let (Some(p), Some(n)) = (a["pkg"].as_str(), a["name"].as_str()) {
+            initial_names.insert(p.to_owned(), n.to_owned());
+        }
+    }
     let host = Rc::new(RefCell::new(Host {
         d: d.clone(),
         instance_id: instance_id(),
@@ -1538,20 +1563,12 @@ fn main() -> Result<()> {
         inflight: None,
         had_session: false,
         last_hb: Instant::now(),
-        names: HashMap::new(),
-        apps: load_apps(),
-        x11: X11::connect(),
+        names: initial_names,
+        apps: Value::Null,
+        x11: None,
+        x11_tried: false,
         main_loop: main_loop.clone(),
     }));
-    {
-        let mut h = host.borrow_mut();
-        let apps = h.apps.clone();
-        for a in apps.as_array().into_iter().flatten() {
-            if let (Some(p), Some(n)) = (a["pkg"].as_str(), a["name"].as_str()) {
-                h.names.insert(p.to_owned(), n.to_owned());
-            }
-        }
-    }
 
     let wanted_tick = |h: &Host| -> Option<Duration> {
         if !h.sessions.is_empty() {
@@ -1737,6 +1754,7 @@ mod tests {
             names: HashMap::new(),
             apps: json!([]),
             x11: None,
+            x11_tried: true,
             main_loop: glib::MainLoop::new(None, false),
         };
         (host, theirs)
