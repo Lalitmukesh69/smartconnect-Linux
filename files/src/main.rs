@@ -49,7 +49,7 @@ fn main() -> Result<()> {
         Some("list") => {
             let dir = flag(&args, "--state-dir").map(PathBuf::from).unwrap_or_else(Identity::default_dir);
             let id = Identity::load_or_create(&dir).context("loading the TLS identity")?;
-            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
             rt.block_on(async {
                 let target = resolve_target(&args, &id).await?;
                 nfs::list_root(&id, &target).await
@@ -66,7 +66,7 @@ fn main() -> Result<()> {
             // Resolve the phone's NFS endpoint (via the daemon handshake) in a short-lived runtime;
             // fuse::mount then opens its own runtime for the mount session.
             let target = {
-                let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
                 rt.block_on(resolve_target(&args, &id))?
             };
             // Test endpoints given on the command line are reused as is on reconnect; otherwise the
@@ -90,7 +90,7 @@ fn main() -> Result<()> {
             let ip_override = flag(&args, "--ip");
             let include_hidden = args.iter().any(|a| a == "--include-hidden");
             let read_only = args.iter().any(|a| a == "--read-only");
-            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
             let opts = ServeOptions { share, label, port, ip_override, include_hidden, allow_delete: !read_only };
             rt.block_on(serve(id, dir, opts))
         }

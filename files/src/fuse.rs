@@ -172,15 +172,16 @@ struct Node {
     /// The connection generation `fh` came from; another generation means "re-LOOKUP me".
     epoch: u64,
     parent: u64,
-    name: Vec<u8>,
+    name: Arc<[u8]>,
+    lookups: u64,
 }
 
 /// Inode numbers by (parent, name), so they survive a reconnect that hands out new file handles.
-/// Inode 1 is the root.
+/// Inode 1 is the root. Entries whose kernel lookup count drops to zero via `FORGET` are removed.
 struct Inodes {
     next: u64,
     nodes: HashMap<u64, Node>,
-    by_path: HashMap<(u64, Vec<u8>), u64>,
+    by_path: HashMap<(u64, Arc<[u8]>), u64>,
 }
 
 /// What [`Inodes::current`] knows about an inode's handle.
@@ -194,18 +195,18 @@ enum Handle {
 impl Inodes {
     fn new(root: nfs_fh3, epoch: u64) -> Self {
         let mut nodes = HashMap::new();
-        nodes.insert(1, Node { fh: root, epoch, parent: 1, name: Vec::new() });
+        nodes.insert(1, Node { fh: root, epoch, parent: 1, name: Arc::from([]), lookups: 1 });
         Self { next: 2, nodes, by_path: HashMap::new() }
     }
 
     fn current(&self, ino: u64, epoch: u64) -> Option<Handle> {
         let n = self.nodes.get(&ino)?;
-        Some(if n.epoch == epoch { Handle::Valid(n.fh.clone()) } else { Handle::Relookup { parent: n.parent, name: n.name.clone() } })
+        Some(if n.epoch == epoch { Handle::Valid(n.fh.clone()) } else { Handle::Relookup { parent: n.parent, name: n.name.to_vec() } })
     }
 
     /// The inode for `name` in `parent`, refreshing its handle; a new inode the first time.
     fn intern(&mut self, parent: u64, name: &[u8], fh: nfs_fh3, epoch: u64) -> u64 {
-        if let Some(&ino) = self.by_path.get(&(parent, name.to_vec())) {
+        if let Some(&ino) = self.by_path.get(&(parent, Arc::from(name))) {
             if let Some(n) = self.nodes.get_mut(&ino) {
                 n.fh = fh;
                 n.epoch = epoch;
@@ -214,9 +215,33 @@ impl Inodes {
         }
         let ino = self.next;
         self.next += 1;
-        self.by_path.insert((parent, name.to_vec()), ino);
-        self.nodes.insert(ino, Node { fh, epoch, parent, name: name.to_vec() });
+        let shared_name: Arc<[u8]> = Arc::from(name);
+        self.by_path.insert((parent, shared_name.clone()), ino);
+        self.nodes.insert(ino, Node { fh, epoch, parent, name: shared_name, lookups: 0 });
         ino
+    }
+
+    fn bump_lookup(&mut self, ino: u64) {
+        if let Some(n) = self.nodes.get_mut(&ino) {
+            n.lookups = n.lookups.saturating_add(1);
+        }
+    }
+
+    fn forget(&mut self, ino: u64, nlookup: u64) {
+        if ino <= 1 {
+            return;
+        }
+        let remove = if let Some(n) = self.nodes.get_mut(&ino) {
+            n.lookups = n.lookups.saturating_sub(nlookup);
+            n.lookups == 0
+        } else {
+            false
+        };
+        if remove {
+            if let Some(old) = self.nodes.remove(&ino) {
+                self.by_path.remove(&(old.parent, old.name));
+            }
+        }
     }
 
     fn set(&mut self, ino: u64, fh: nfs_fh3, epoch: u64) {
@@ -436,7 +461,11 @@ pub struct PhoneFs {
 /// Mounts the phone's export at `mountpoint` (read-only) and runs until unmounted (by the user, a
 /// signal, or the supervisor giving up — the latter is an error).
 pub fn mount(id: Identity, source: Source, target: &MountTarget, mountpoint: &Path) -> Result<()> {
-    let rt = Runtime::new().context("starting the async runtime")?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .context("starting the async runtime")?;
     let conn = rt.block_on(connect(&id, target))?;
     let root = conn.root_nfs_fh3();
     let core = Arc::new(Core {
@@ -574,12 +603,21 @@ impl Filesystem for PhoneFs {
                     reply.error(Errno::EIO);
                     return;
                 };
-                let ino = core.inodes.lock().unwrap().intern(parent.0, &name, ok.object, epoch);
+                let ino = {
+                    let mut inodes = core.inodes.lock().unwrap();
+                    let ino = inodes.intern(parent.0, &name, ok.object, epoch);
+                    inodes.bump_lookup(ino);
+                    ino
+                };
                 reply.entry(&TTL, &attr_of(ino, &a, core.uid, core.gid), Generation(0));
             }
             Ok(Nfs3Result::Err(_)) => reply.error(Errno::ENOENT),
             Err(e) => reply.error(e),
         }
+    }
+
+    fn forget(&self, _req: &Request, ino: INodeNo, nlookup: u64) {
+        self.core.inodes.lock().unwrap().forget(ino.0, nlookup);
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
@@ -626,11 +664,16 @@ impl Filesystem for PhoneFs {
             reply.error(Errno::EIO);
             return;
         };
+        let mut inodes = self.core.inodes.lock().unwrap();
         for (i, e) in entries.iter().enumerate().skip(offset as usize) {
             if reply.add(INodeNo(e.ino), (i as u64) + 1, OsStr::from_bytes(&e.name), &TTL, &e.attr, Generation(0)) {
                 break;
             }
+            if e.name != b"." && e.name != b".." {
+                inodes.bump_lookup(e.ino);
+            }
         }
+        drop(inodes);
         reply.ok();
     }
 
