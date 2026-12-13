@@ -97,7 +97,7 @@ pub struct Notifier {
     pending: Mutex<HashMap<String, (i64, Value)>>,
     /// The daemon's `watch` stream (`Daemon::from_phone`): clicks are announced there as
     /// [`click_event`]s on [`crate::proto::SERVICE_LOCAL_EVENTS`] for the stream host.
-    local_events: broadcast::Sender<PhoneCommand>,
+    local_events: broadcast::Sender<Arc<PhoneCommand>>,
 }
 
 #[derive(Default)]
@@ -111,7 +111,7 @@ impl Notifier {
     /// `local_events` announces them to desktop helpers (see [`click_event`]).
     pub async fn new(
         to_phone: broadcast::Sender<PhoneCommand>,
-        local_events: broadcast::Sender<PhoneCommand>,
+        local_events: broadcast::Sender<Arc<PhoneCommand>>,
     ) -> Result<Arc<Self>> {
         let conn = zbus::Connection::session().await?;
         let proxy = NotificationsProxy::new(&conn).await?;
@@ -177,8 +177,38 @@ impl Notifier {
             }
         }
         let path = save_image(name, field)?;
-        self.image_hashes.lock().unwrap().insert(name.to_owned(), (sha, path.clone()));
+        let mut hashes = self.image_hashes.lock().unwrap();
+        if hashes.len() >= 96 && !hashes.contains_key(name) {
+            // Evict a picture/person entry first, or any oldest key, and unlink its tmpfs file.
+            let victim = hashes
+                .keys()
+                .find(|k| !k.starts_with("app-"))
+                .or_else(|| hashes.keys().next())
+                .cloned();
+            if let Some(v) = victim {
+                if let Some((_, old_path)) = hashes.remove(&v) {
+                    let _ = std::fs::remove_file(old_path);
+                }
+            }
+        }
+        hashes.insert(name.to_owned(), (sha, path.clone()));
         Some(path)
+    }
+
+    fn remove_notification_images(&self, key: &str) {
+        let skey = sanitize(key);
+        let pic_name = format!("pic-{skey}");
+        let person_name = format!("person-{skey}");
+        let mut hashes = self.image_hashes.lock().unwrap();
+        for name in [&pic_name, &person_name] {
+            if let Some((_, path)) = hashes.remove(name.as_str()) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        drop(hashes);
+        let dir = runtime_dir().join("icons");
+        let _ = std::fs::remove_file(dir.join(format!("{pic_name}.jpg")));
+        let _ = std::fs::remove_file(dir.join(format!("{person_name}.jpg")));
     }
 
     /// Shows a plain notification from the daemon itself (not one mirrored from the phone).
@@ -232,6 +262,7 @@ impl Notifier {
                 self.pending.lock().unwrap().remove(key);
                 self.last.lock().unwrap().remove(key);
                 self.shown_text.lock().unwrap().remove(key);
+                self.remove_notification_images(key);
                 let id = {
                     let mut shown = self.shown.lock().unwrap();
                     shown.replyable.remove(key);
@@ -257,12 +288,12 @@ impl Notifier {
     }
 
     async fn show(&self, service_id: i64, key: &str, n: &Value) -> Result<()> {
-        let d = n.get("data").cloned().unwrap_or(Value::Null);
+        let d = n.get("data").unwrap_or(&Value::Null);
         let s = |k: &str| d.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
         let app = s("apk_name");
         let pkg = s("package_name");
         let title = first_non_empty(&[s("conversation_title"), s("title"), app.clone()]);
-        let body = truncate(&body_text(&d), BODY_MAX_CHARS);
+        let body = truncate(&body_text(d), BODY_MAX_CHARS);
 
         // The phone's apk_icon is a white glyph on black; the phone's launcher icon (app-icon cache)
         // or a themed desktop icon looks far better.
@@ -313,7 +344,7 @@ impl Notifier {
         if let Some(pic) = picture.as_deref() {
             hints.insert("image-path", zvariant::Value::from(pic.to_owned()));
         }
-        let progress = d.get("progress").cloned().unwrap_or(Value::Null);
+        let progress = d.get("progress").unwrap_or(&Value::Null);
         let (cur, max) = (progress.get("current").and_then(Value::as_i64).unwrap_or(0), progress.get("max").and_then(Value::as_i64).unwrap_or(0));
         if max > 0 {
             hints.insert("value", zvariant::Value::I32(((cur * 100) / max).clamp(0, 100) as i32));
@@ -404,7 +435,7 @@ impl Notifier {
                     info!(action = %args.action_key, "notifications: forwarding click to the phone");
                     // Tell the stream host first: the phone answers with an app-stream invite.
                     if let Some(ev) = click_event(svc, &cmd) {
-                        let _ = self.local_events.send((crate::proto::SERVICE_LOCAL_EVENTS, ev));
+                        let _ = self.local_events.send(Arc::new((crate::proto::SERVICE_LOCAL_EVENTS, ev)));
                     }
                     let _ = self.to_phone.send((svc, cmd));
                 }
@@ -731,13 +762,24 @@ fn sanitize(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).take(120).collect()
 }
 
-/// Decodes a base64 JPEG field (the phone wraps lines, so strip whitespace) into the runtime dir.
+/// Decodes a base64 JPEG field (the phone wraps lines, so strip whitespace if present) into the runtime dir.
 fn save_image(name: &str, field: Option<&Value>) -> Option<String> {
-    let b64: String = field?.as_str()?.chars().filter(|c| !c.is_whitespace()).collect();
-    if b64.is_empty() {
+    let raw = field?.as_str()?;
+    if raw.is_empty() {
         return None;
     }
-    let bytes = B64.decode(b64).ok()?;
+    let bytes = if raw.as_bytes().iter().any(u8::is_ascii_whitespace) {
+        let mut compact = String::with_capacity(raw.len());
+        for ch in raw.chars().filter(|c| !c.is_whitespace()) {
+            compact.push(ch);
+        }
+        if compact.is_empty() {
+            return None;
+        }
+        B64.decode(compact).ok()?
+    } else {
+        B64.decode(raw).ok()?
+    };
     let dir = runtime_dir().join("icons");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(format!("{name}.jpg"));
