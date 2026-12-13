@@ -8,6 +8,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-13
+
+### Added
+
+- **Cast to TV (Miracast)** (`gui/src/cast.rs`, `gui/src/window.rs`, `gui/src/main.rs`, `gui/src/theme.rs`): added a dedicated **Cast to TV (Miracast)** card inside the **Display** tab (below **Arrangement** and above **Phone as display**) and `action:cast` in the `Ctrl+K` Command Palette (`IconKind::Cast`). Wraps GNOME Network Displays across custom overrides (`$SMARTCONNECT_CAST_BIN`), native `gnome-network-displays`, Flathub Flatpak (`org.gnome.NetworkDisplays`), and Smart Connect's own Flatpak sandbox (`flatpak-spawn --host --watch-bus`). Runs with zero idle wakeups / zero eager spawns, inspects `iw list`/`iw dev`/`nmcli`/`pc_address` (`libc::getifaddrs`) on demand to warn before interrupting an active Wi-Fi phone link (`DialogPrimitive`), detects host Linux distro for copyable install commands, persists process state across window hide/reopen via `AppController`, and tears down cleanly without orphan processes.
+- Flatpak sandbox host casting support (`packaging/flatpak/dev.smartconnect.Linux.json`): added `--talk-name=org.freedesktop.Flatpak` to `finish-args`, updated AppStream release notes (`packaging/flatpak/dev.smartconnect.Linux.metainfo.xml`), and refreshed README/feature demo GIFs in `Media/` and `README.md`.
+- Early R&D tracker (`.notes/usb-connectivity-progress.md`): recorded Phase 0 Motorola Edge 50 Neo bytecode analysis and initial live hardware probes ahead of future wired USB transport work (not yet shipped in `v0.4.0` binaries).
+
+### Changed
+
+- **Comprehensive RAM optimization & memory footprint overhaul** across all 8 crates (`src/`, `gui/src/`, `mirror/`, `files/`, `fex/`, `display/`, `crosscontrol/`, `webcam/`):
+  - Moved `MountService` and `ShareService` ownership out of `Ui` into `AppController` (`gui/src/files.rs`, `gui/src/share.rs`, `gui/src/window.rs`) so `--background` tray mode runs sharing/auto-mount without instantiating a hidden GTK window (`74,540 KiB -> 46,872 KiB` RSS, `-37.1%`).
+  - Enabled genuine GTK4 widget/cache teardown on window close-to-tray (`hide_ui` + `Ui::prepare_destroy` + `AppsPage::dispose` + `icons::clear_caches` + `theme::trim_hidden` + `libc::malloc_trim(0)`) while keeping active streams, Cross Control, FUSE mounts, folder shares, and TV casts alive (`182,152 -> 128,112 KiB` Vulkan hidden RSS, `-29.7%`; `118,112 -> 81,472 KiB` Cairo hidden RSS, `-31.0%`).
+  - Decoded phone wallpapers at 2× thumbnail cover dimensions (`GdkPixbuf::from_file_at_scale`), allocated `IconSlot` `adw::Avatar` widgets lazily, bounded concurrent icon decodes (`MAX_CONCURRENT_DECODES = 4`) and cached icon textures (`MAX_HOT_TEXTURES = 48`), and trimmed helper polling / log-tail allocations.
+  - Tuned `smartconnectd` Tokio worker threads to `2`, called `malloc_trim(0)` after disconnects, replaced retained raw `last_synced` clipboard strings (up to 4 MiB) with SHA-256 + length tags (`1 MB` clipboard RSS `17,168 -> 13,496 KiB`, `-21.4%`; anon heap `-57.5%`), pruned expired fex clipboard image offers, and capped notification `image_hashes` to `96` entries.
+  - Deferred GStreamer/GL/X11/Wayland sink initialization in `smartconnect-mirror --host` until a stream opens (`14,952 -> 9,564 KiB` idle RSS, `-36.0%`; `-78.6%` anon heap).
+  - Interned shared `Arc<Path>` entries in `LocalFs`, serialized `READCATEGORYDIR` JSON directly into a reusable byte buffer (`push_entry_json`), capped blocking thumbnail decodes with `THUMB_SEM` (`2`), streamed `zip::visit_all()` without duplicating precompressed PNG archives, reused `gst::BufferPool` frame buffers in `smartconnect-display` screencopy, and replaced full-monitor `wl_shm` grab surfaces in `smartconnect-crosscontrol` with `1×1` surfaces scaled via `wp_viewporter`.
+- Default UI appearance (`gui/src/prefs.rs`, `gui/src/theme.rs`, `gui/src/settings.rs`, `gui/src/tokens.rs`): changed default theme mode from `"day"` to `"system"` (`ThemeMode::System`), normalized `"light"`/`"dark"`/`"auto"` aliases, and removed the duplicate **Layout → Sidebar** (`Expanded` | `Compact`) segmented control and unused `--seg-*`/`.sc-seg-*` tokens/CSS rules (sidebar toggle remains available in the header, `Ctrl+B`/`Ctrl+\`/`F9`, and `< 1000sp` responsive mode).
+
+### Fixed
+
+- Non-portal desktop dark-mode detection and CSS reload churn (`gui/src/theme.rs`, `gui/src/settings.rs`): added `system_prefers_dark()` fallback (`GTK_THEME` `:dark`/`-dark` and `gtk_application_prefer_dark_theme`), guarded `reload_css()` via `LAST_APPLIED_DARK`, and wired `adw::StyleManager::default().connect_dark_notify` in `SettingsView` (disconnected in `Drop`) for live Night switch and theme card updates.
+- Notification `$XDG_RUNTIME_DIR/smartconnectd/icons/` tmpfs file leak (`src/notifications.rs`): closing or removing notifications now unlinks per-notification `pic-*` / `person-*` tmpfs images and clears stale map entries.
+- FUSE inode map retention (`files/src/fuse.rs`): implemented `lookups` reference counting and kernel `FORGET` inode eviction using `Arc<[u8]>` entry names.
+- Window hide/reopen and `--background` lifecycle bugs (`gui/src/window.rs`): prevented premature hidden window builds when connected with share/auto-mount active and detached UI callbacks cleanly without stopping active background services.
+
 ## [0.3.0] - 2026-12-06
 
 ### Changed
