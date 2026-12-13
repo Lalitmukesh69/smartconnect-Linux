@@ -255,10 +255,7 @@ pub struct AppsPage {
 struct Tile {
     /// The FlowBox wrapper (what is hidden when filtering / removed on rebuild).
     child: gtk::FlowBoxChild,
-    /// Lowercase `name pkg` search haystack.
-    hay: String,
     icon: IconSlot,
-    query: icons::Query,
 }
 
 #[derive(Default)]
@@ -548,15 +545,24 @@ impl AppsPage {
         });
     }
 
+    /// Stops active polling timer so dropping the page when hiding to tray leaves zero live sources.
+    pub fn dispose(&self) {
+        if let Some(id) = self.poll_timer.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
     /// Resolves every tile's and chip's icon again (new files, a changed theme or new desktop apps).
     fn refresh_icons(self: &Rc<Self>) {
         if !self.tiles_built.get() {
             return;
         }
         icons::rescan();
-        for tile in &self.state.borrow().rows {
-            tile.icon.set(&tile.query);
+        let st = self.state.borrow();
+        for (tile, app) in st.rows.iter().zip(st.apps.iter()) {
+            tile.icon.set(&app.query());
         }
+        drop(st);
         self.rebuild_recent();
         if let Some(f) = self.on_apps.borrow().as_ref() {
             f();
@@ -685,14 +691,15 @@ impl AppsPage {
             self.flow.remove(&tile.child);
         }
         icons::rescan();
-        let apps = st.apps.clone();
-        for app in &apps {
-            let (button, icon) = self.app_row(app);
+        let mut rows = Vec::with_capacity(st.apps.len());
+        for (idx, app) in st.apps.iter().enumerate() {
+            let (button, icon) = self.app_row(app, Some(idx));
             self.flow.append(&button);
             // FlowBox wraps each child in a FlowBoxChild; that is what we hide when filtering.
             let child = button.parent().and_downcast::<gtk::FlowBoxChild>().expect("flowbox child");
-            st.rows.push(Tile { child, hay: format!("{} {}", app.name, app.pkg).to_lowercase(), icon, query: app.query() });
+            rows.push(Tile { child, icon });
         }
+        st.rows = rows;
     }
 
     fn set_apps(self: &Rc<Self>, apps: Vec<App>) {
@@ -714,7 +721,7 @@ impl AppsPage {
         }
     }
 
-    fn app_row(self: &Rc<Self>, app: &App) -> (gtk::Widget, IconSlot) {
+    fn app_row(self: &Rc<Self>, app: &App, idx: Option<usize>) -> (gtk::Widget, IconSlot) {
         let icon = IconSlot::new(48);
         icon.set(&app.query());
         icon.widget().set_halign(gtk::Align::Center);
@@ -760,11 +767,16 @@ impl AppsPage {
             .build();
 
         let weak = Rc::downgrade(self);
-        let app_clone = app.clone();
+        let fallback = if idx.is_none() { Some(app.clone()) } else { None };
         let btn = tile_btn.downgrade();
         tile_btn.connect_clicked(move |_| {
             if let (Some(p), Some(b)) = (weak.upgrade(), btn.upgrade()) {
-                p.launch(&app_clone, &b);
+                let app = idx
+                    .and_then(|i| p.state.borrow().apps.get(i).cloned())
+                    .or_else(|| fallback.clone());
+                if let Some(app) = app {
+                    p.launch(&app, &b);
+                }
             }
         });
 
@@ -860,10 +872,23 @@ impl AppsPage {
     }
 
     fn apply_filter(&self) {
+        fn contains_ignore_case(hay: &str, needle: &str) -> bool {
+            if hay.is_ascii() && needle.is_ascii() {
+                hay.as_bytes()
+                    .windows(needle.len())
+                    .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+            } else {
+                hay.to_lowercase().contains(needle)
+            }
+        }
         let query = self.search.text().trim().to_lowercase();
+        let terms: Vec<&str> = query.split_whitespace().collect();
         let mut matches = 0;
-        for tile in &self.state.borrow().rows {
-            let m = query.split_whitespace().all(|w| tile.hay.contains(w));
+        let st = self.state.borrow();
+        for (tile, app) in st.rows.iter().zip(st.apps.iter()) {
+            let m = terms.iter().all(|w| {
+                contains_ignore_case(&app.name, w) || contains_ignore_case(&app.pkg, w)
+            });
             tile.child.set_visible(m);
             if m {
                 matches += 1;

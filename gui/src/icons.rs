@@ -104,22 +104,14 @@ pub fn choose(dir: &Path, q: &Query, exists: impl Fn(&Path) -> bool, themed: imp
 // ── Runtime (main thread) ───────────────────────────────────────────────────
 
 const MAX_CONCURRENT_DECODES: usize = 4;
+const MAX_HOT_TEXTURES: usize = 48;
 
 struct PendingDesktop {
     query: Query,
-    want: Rc<RefCell<Option<PathBuf>>>,
-    image: glib::WeakRef<gtk::Image>,
-    stack: glib::WeakRef<gtk::Stack>,
-    avatar: glib::WeakRef<adw::Avatar>,
+    slot: IconSlotWeak,
 }
 
-type Waiter = (
-    PathBuf,
-    glib::WeakRef<gtk::Image>,
-    glib::WeakRef<gtk::Stack>,
-    glib::WeakRef<adw::Avatar>,
-    Rc<RefCell<Option<PathBuf>>>,
-);
+type Waiter = (PathBuf, IconSlotWeak);
 
 struct DecodeJob {
     path: PathBuf,
@@ -129,7 +121,10 @@ struct DecodeJob {
 
 #[derive(Default)]
 struct Cache {
-    textures: HashMap<(PathBuf, i32), (Option<SystemTime>, gdk::Texture)>,
+    /// Weak cache lets GTK Image owners keep visible textures alive without pinning unused ones in RAM,
+    /// backed by a small strong ring (`hot_textures`) for rapid switching/scrolling reuse.
+    textures: HashMap<(PathBuf, i32), (Option<SystemTime>, glib::WeakRef<gdk::Texture>)>,
+    hot_textures: VecDeque<((PathBuf, i32), gdk::Texture)>,
     /// Installed applications by lowercase name and lowercase desktop id (without `.desktop`), serialized via `g_icon_to_string`.
     desktop: Option<HashMap<String, String>>,
     desktop_loading: bool,
@@ -140,6 +135,28 @@ struct Cache {
     inflight: HashMap<(PathBuf, i32), Vec<Waiter>>,
     queue: VecDeque<DecodeJob>,
     active_decodes: usize,
+}
+
+impl Cache {
+    fn touch_hot(&mut self, key: (PathBuf, i32), stamp: Option<SystemTime>, tex: gdk::Texture) {
+        let weak = glib::WeakRef::new();
+        weak.set(Some(&tex));
+        if self.textures.len() >= 256 {
+            self.textures.retain(|_, (_, w)| w.upgrade().is_some());
+        }
+        self.textures.insert(key.clone(), (stamp, weak));
+        if let Some(pos) = self.hot_textures.iter().position(|(k, _)| *k == key) {
+            self.hot_textures.remove(pos);
+        } else if self.hot_textures.len() >= MAX_HOT_TEXTURES {
+            self.hot_textures.pop_front();
+        }
+        self.hot_textures.push_back((key, tex));
+    }
+
+    fn get_texture(&self, key: &(PathBuf, i32), stamp: Option<SystemTime>) -> Option<gdk::Texture> {
+        let (cached_stamp, weak) = self.textures.get(key)?;
+        if *cached_stamp == stamp { weak.upgrade() } else { None }
+    }
 }
 
 thread_local! {
@@ -180,6 +197,7 @@ fn build_desktop_index() -> HashMap<String, String> {
             map.entry(id.trim_end_matches(".desktop").to_lowercase()).or_insert(icon_spec);
         }
     }
+    map.shrink_to_fit();
     map
 }
 
@@ -226,19 +244,19 @@ fn ensure_desktop_index_loading() {
             std::mem::take(&mut c.pending_desktop)
         });
         for item in pending {
-            if item.want.borrow().is_some() {
+            let Some(slot) = item.slot.upgrade() else { continue };
+            if slot.want.borrow().is_some() {
                 continue;
             }
-            let (Some(image), Some(stack)) = (item.image.upgrade(), item.stack.upgrade()) else { continue };
             let found = [item.query.name.trim().to_lowercase(), item.query.pkg.to_lowercase()]
                 .into_iter()
                 .filter(|k| !k.is_empty())
                 .find_map(|k| desktop_icon_cached(&k).1);
             if let Some(icon) = found {
-                image.set_from_gicon(&icon);
-                stack.set_visible_child(&image);
-            } else if let Some(avatar) = item.avatar.upgrade() {
-                stack.set_visible_child(&avatar);
+                slot.image.set_from_gicon(&icon);
+                slot.show_image();
+            } else {
+                slot.show_initials();
             }
         }
     });
@@ -250,6 +268,21 @@ pub fn rescan() {
         let mut c = c.borrow_mut();
         c.desktop = None;
         c.dir_files = None;
+    });
+}
+
+/// Releases cached icon lookups, pending queues, and hot texture ring when hiding to tray.
+pub fn clear_caches() {
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        c.hot_textures.clear();
+        c.hot_textures.shrink_to(0);
+        c.textures.retain(|_, (_, w)| w.upgrade().is_some());
+        c.textures.shrink_to(0);
+        c.desktop = None;
+        c.dir_files = None;
+        c.pending_desktop.clear();
+        c.pending_desktop.shrink_to(0);
     });
 }
 
@@ -282,24 +315,22 @@ fn pump_decode_queue() {
                 let mut c = c.borrow_mut();
                 c.active_decodes = c.active_decodes.saturating_sub(1);
                 if let Some(t) = &texture {
-                    c.textures.insert((job.path.clone(), px), (job.stamp, t.clone()));
+                    c.touch_hot((job.path.clone(), px), job.stamp, t.clone());
                 }
                 c.inflight.remove(&(job.path.clone(), px)).unwrap_or_default()
             });
 
-            for (path, image, stack, avatar, want) in waiters {
-                if want.borrow().as_ref() != Some(&path) {
+            for (path, slot) in waiters {
+                let Some(slot) = slot.upgrade() else { continue };
+                if slot.want.borrow().as_ref() != Some(&path) {
                     continue;
                 }
-                let (Some(image), Some(stack), Some(avatar)) = (image.upgrade(), stack.upgrade(), avatar.upgrade()) else {
-                    continue;
-                };
                 match &texture {
                     Some(t) => {
-                        image.set_paintable(Some(t));
-                        stack.set_visible_child(&image);
+                        slot.image.set_paintable(Some(t));
+                        slot.show_image();
                     }
-                    None => stack.set_visible_child(&avatar),
+                    None => slot.show_initials(),
                 }
             }
             pump_decode_queue();
@@ -307,12 +338,38 @@ fn pump_decode_queue() {
     }
 }
 
+#[derive(Clone)]
+struct IconSlotWeak {
+    stack: glib::WeakRef<gtk::Stack>,
+    image: glib::WeakRef<gtk::Image>,
+    avatar: std::rc::Weak<RefCell<Option<adw::Avatar>>>,
+    label: std::rc::Weak<RefCell<String>>,
+    size: i32,
+    want: std::rc::Weak<RefCell<Option<PathBuf>>>,
+}
+
+impl IconSlotWeak {
+    fn upgrade(&self) -> Option<IconSlot> {
+        Some(IconSlot {
+            stack: self.stack.upgrade()?,
+            image: self.image.upgrade()?,
+            avatar: self.avatar.upgrade()?,
+            label: self.label.upgrade()?,
+            size: self.size,
+            want: self.want.upgrade()?,
+        })
+    }
+}
+
 /// An icon-sized widget showing one app's icon, or its initials until/unless one is found.
+/// `adw::Avatar` is allocated lazily and dropped once an image resolves so 100+ icon grids
+/// never hold unused avatar subtrees.
 #[derive(Clone)]
 pub struct IconSlot {
     stack: gtk::Stack,
     image: gtk::Image,
-    avatar: adw::Avatar,
+    avatar: Rc<RefCell<Option<adw::Avatar>>>,
+    label: Rc<RefCell<String>>,
     size: i32,
     /// The file this slot is waiting for, so a late load for an older query is ignored.
     want: Rc<RefCell<Option<PathBuf>>>,
@@ -320,13 +377,29 @@ pub struct IconSlot {
 
 impl IconSlot {
     pub fn new(size: i32) -> Self {
-        let avatar = adw::Avatar::new(size, None, true);
         let image = gtk::Image::builder().pixel_size(size).build();
         let stack = gtk::Stack::builder().halign(gtk::Align::Center).valign(gtk::Align::Center).build();
-        stack.add_child(&avatar);
         stack.add_child(&image);
-        stack.set_visible_child(&avatar);
-        Self { stack, image, avatar, size, want: Rc::default() }
+        stack.set_visible_child(&image);
+        Self {
+            stack,
+            image,
+            avatar: Rc::default(),
+            label: Rc::default(),
+            size,
+            want: Rc::default(),
+        }
+    }
+
+    fn downgrade(&self) -> IconSlotWeak {
+        IconSlotWeak {
+            stack: self.stack.downgrade(),
+            image: self.image.downgrade(),
+            avatar: Rc::downgrade(&self.avatar),
+            label: Rc::downgrade(&self.label),
+            size: self.size,
+            want: Rc::downgrade(&self.want),
+        }
     }
 
     pub fn widget(&self) -> &gtk::Stack {
@@ -334,17 +407,31 @@ impl IconSlot {
     }
 
     fn show_initials(&self) {
-        self.stack.set_visible_child(&self.avatar);
+        let mut cell = self.avatar.borrow_mut();
+        let text = self.label.borrow();
+        let avatar = cell.get_or_insert_with(|| {
+            let av = adw::Avatar::new(self.size, Some(text.as_str()), true);
+            self.stack.add_child(&av);
+            av
+        });
+        avatar.set_text(Some(text.as_str()));
+        self.stack.set_visible_child(avatar);
     }
 
     fn show_image(&self) {
         self.stack.set_visible_child(&self.image);
+        if let Some(av) = self.avatar.borrow_mut().take() {
+            self.stack.remove(&av);
+        }
     }
 
     /// Resolves `q` and shows the result. A file not yet in memory is decoded off the main thread;
     /// meanwhile the slot keeps what it shows (initials for a new slot).
     pub fn set(&self, q: &Query) {
-        self.avatar.set_text(Some(q.label()));
+        *self.label.borrow_mut() = q.label().to_owned();
+        if let Some(av) = self.avatar.borrow().as_ref() {
+            av.set_text(Some(q.label()));
+        }
         let dir = cache_dir();
         let theme = gdk::Display::default().map(|d| gtk::IconTheme::for_display(&d));
         let desktop_ready = Cell::new(true);
@@ -378,13 +465,11 @@ impl IconSlot {
             Choice::Initials => {
                 self.show_initials();
                 if !desktop_ready.get() {
+                    let slot = self.downgrade();
                     CACHE.with(|c| {
                         c.borrow_mut().pending_desktop.push(PendingDesktop {
                             query: q.clone(),
-                            want: self.want.clone(),
-                            image: self.image.downgrade(),
-                            stack: self.stack.downgrade(),
-                            avatar: self.avatar.downgrade(),
+                            slot,
                         });
                     });
                     ensure_desktop_index_loading();
@@ -396,27 +481,18 @@ impl IconSlot {
     fn load(&self, path: PathBuf) {
         let target_px = (self.size * 2).max(96);
         let stamp = mtime(&path);
-        let cached = CACHE.with(|c| {
-            c.borrow()
-                .textures
-                .get(&(path.clone(), target_px))
-                .filter(|(m, _)| *m == stamp)
-                .map(|(_, t)| t.clone())
-        });
+        let key = (path.clone(), target_px);
+        let cached = CACHE.with(|c| c.borrow().get_texture(&key, stamp));
         if let Some(texture) = cached {
             self.image.set_paintable(Some(&texture));
             self.show_image();
             return;
         }
+        if self.image.paintable().is_none() && self.image.icon_name().is_none() && self.image.gicon().is_none() {
+            self.show_initials();
+        }
         *self.want.borrow_mut() = Some(path.clone());
-        let key = (path.clone(), target_px);
-        let waiter: Waiter = (
-            path.clone(),
-            self.image.downgrade(),
-            self.stack.downgrade(),
-            self.avatar.downgrade(),
-            self.want.clone(),
-        );
+        let waiter: Waiter = (path.clone(), self.downgrade());
         CACHE.with(|c| {
             let mut c = c.borrow_mut();
             let entry = c.inflight.entry(key);
