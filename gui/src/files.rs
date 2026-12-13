@@ -24,7 +24,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
@@ -33,7 +33,7 @@ use gtk::{gio, glib};
 use crate::components::*;
 use crate::mirror::binary;
 use crate::prefs;
-use crate::share::ShareSection;
+use crate::share::{ShareSection, ShareService};
 use crate::theme::{IconKind, ModernIcon};
 
 const BIN: &str = "smartconnect-files";
@@ -157,9 +157,16 @@ async fn probe_async(dir: PathBuf, deep: bool) -> (Health, Option<[Option<usize>
     }
 }
 
-/// The last non-empty line of the mount log, shown when the child exits with an error.
+/// The last non-empty line of the mount log tail, shown when the child exits with an error.
 fn last_log_line() -> Option<String> {
-    let text = std::fs::read_to_string(log_path()).ok()?;
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = File::open(log_path()).ok()?;
+    let len = f.metadata().ok()?.len();
+    let start = len.saturating_sub(16 * 1024);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
     text.lines().map(str::trim).rev().find(|l| !l.is_empty()).map(str::to_owned)
 }
 
@@ -232,6 +239,459 @@ struct State {
     /// Open this once the remount that Open/a quick folder triggered is up: `None` = the root,
     /// `Some(i)` = quick folder `i`.
     open_after: Option<Option<usize>>,
+    /// Latest failure message to show in the banner while the window is open.
+    banner: Option<String>,
+}
+
+/// Non-GTK supervisor for FUSE phone mounts (`smartconnect-files mount`) and SFTP share
+/// (`ShareService`). Owned by `AppController` so `--background` and tray mode never construct
+/// GTK widgets just to maintain mounts/shares.
+pub struct MountService {
+    share: Rc<ShareService>,
+    st: RefCell<State>,
+    watching: Cell<bool>,
+    ticks: Cell<u32>,
+    stale_cleaned: Cell<bool>,
+    view: RefCell<Weak<FilesPage>>,
+    on_changed: RefCell<Option<Box<dyn Fn()>>>,
+}
+
+impl MountService {
+    pub fn new() -> Rc<Self> {
+        let share = ShareService::new();
+        let svc = Rc::new(Self {
+            share,
+            st: RefCell::new(State {
+                connected: false,
+                phase: Phase::Unmounted,
+                child: None,
+                dir: PathBuf::new(),
+                started: None,
+                busy: false,
+                auto_suppressed: false,
+                health: Health::NotMounted,
+                quick: [None; 4],
+                probing: false,
+                open_after: None,
+                banner: None,
+            }),
+            watching: Cell::new(false),
+            ticks: Cell::new(0),
+            stale_cleaned: Cell::new(false),
+            view: RefCell::default(),
+            on_changed: RefCell::default(),
+        });
+        let weak = Rc::downgrade(&svc);
+        svc.share.connect_changed(move || {
+            if let Some(s) = weak.upgrade() {
+                if let Some(f) = s.on_changed.borrow().as_ref() {
+                    f();
+                }
+            }
+        });
+        svc
+    }
+
+    pub fn share_service(&self) -> Rc<ShareService> {
+        self.share.clone()
+    }
+
+    pub fn clean_stale_async(&self) {
+        if self.stale_cleaned.replace(true) {
+            return;
+        }
+        let dir = self.mount_dir();
+        glib::spawn_future_local(async move {
+            let _ = gio::spawn_blocking(move || {
+                if is_stale(&dir) {
+                    eprintln!("smartconnect-gui: clearing a stale mount at {}", dir.display());
+                    let _ = fusermount_unmount(&dir);
+                }
+            })
+            .await;
+        });
+    }
+
+    fn attach(&self, view: &Rc<FilesPage>) {
+        *self.view.borrow_mut() = Rc::downgrade(view);
+    }
+
+    pub fn detach_view(&self) {
+        *self.view.borrow_mut() = Weak::new();
+        self.share.detach_view();
+    }
+
+    pub fn connect_changed(&self, f: impl Fn() + 'static) {
+        *self.on_changed.borrow_mut() = Some(Box::new(f));
+    }
+
+    pub fn set_connected(self: &Rc<Self>, connected: bool) {
+        self.clean_stale_async();
+        self.share.set_connected(connected);
+        let changed = {
+            let mut st = self.st.borrow_mut();
+            let was = std::mem::replace(&mut st.connected, connected);
+            if !connected {
+                st.auto_suppressed = false; // a fresh connection may auto-mount again
+            }
+            was != connected
+        };
+        if changed {
+            self.notify();
+            let want_auto = {
+                let st = self.st.borrow();
+                connected && st.phase == Phase::Unmounted && !st.busy && !st.auto_suppressed
+            };
+            if want_auto && prefs::load().files.auto_mount {
+                self.start_mount();
+            }
+        }
+    }
+
+    pub fn is_mounted(&self) -> bool {
+        self.st.borrow().phase == Phase::Mounted
+    }
+
+    pub fn mount_status_label(&self) -> String {
+        let p = prefs::load().files;
+        let st = self.st.borrow();
+        match st.phase {
+            Phase::Mounted => match st.health {
+                Health::Offline => "Mounted · phone offline".to_owned(),
+                Health::Unresponsive => "Mounted · not responding".to_owned(),
+                _ => "Mounted Read-Only".to_owned(),
+            },
+            Phase::Mounting => "Mounting…".to_owned(),
+            Phase::Unmounted => {
+                if p.auto_mount {
+                    "Auto-mount ready".to_owned()
+                } else {
+                    "Ready to mount".to_owned()
+                }
+            }
+        }
+    }
+
+    pub fn share_status_label(&self) -> String {
+        self.share.status_summary()
+    }
+
+    pub fn toggle_mount(self: &Rc<Self>) {
+        let phase = self.st.borrow().phase;
+        let connected = self.st.borrow().connected;
+        match phase {
+            Phase::Mounted => self.unmount(),
+            Phase::Mounting => self.toast("Mount already in progress…"),
+            Phase::Unmounted if connected => self.start_mount(),
+            Phase::Unmounted => self.toast("Connect your phone first to mount its storage"),
+        }
+    }
+
+    fn mount_dir(&self) -> PathBuf {
+        prefs::load().files.mount_path()
+    }
+
+    fn toast(&self, msg: &str) {
+        if let Some(view) = self.view.borrow().upgrade() {
+            view.toast(msg);
+        }
+    }
+
+    fn notify(&self) {
+        if let Some(view) = self.view.borrow().upgrade() {
+            view.refresh();
+        }
+        if let Some(f) = self.on_changed.borrow().as_ref() {
+            f();
+        }
+    }
+
+    pub fn start_mount(self: &Rc<Self>) {
+        {
+            let mut st = self.st.borrow_mut();
+            if st.phase != Phase::Unmounted || st.busy {
+                return;
+            }
+            st.banner = None;
+        }
+        if let Some(view) = self.view.borrow().upgrade() {
+            view.banner.set_revealed(false);
+        }
+        let dir = self.mount_dir();
+        if is_stale(&dir) {
+            let _ = fusermount_unmount(&dir);
+        }
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.fail(&format!("Could not create {}: {e}", dir.display()));
+            return;
+        }
+        if is_mountpoint(&dir) {
+            self.fail(&format!(
+                "{} is already mounted by another program (the Noctalia panel?). Unmount it there, or with fusermount3 -u.",
+                dir.display()
+            ));
+            return;
+        }
+        let child = match spawn_mount(&dir) {
+            Ok(child) => child,
+            Err(e) => {
+                self.fail(&e);
+                return;
+            }
+        };
+        {
+            let mut st = self.st.borrow_mut();
+            st.phase = Phase::Mounting;
+            st.child = Some(child);
+            st.dir = dir;
+            st.started = Some(Instant::now());
+        }
+        self.notify();
+        self.watch();
+    }
+
+    fn watch(self: &Rc<Self>) {
+        if self.watching.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(500), move || {
+            let Some(p) = weak.upgrade() else { return glib::ControlFlow::Break };
+            if p.st.borrow().busy {
+                p.watching.set(false);
+                return glib::ControlFlow::Break;
+            }
+            let exited = {
+                let mut st = p.st.borrow_mut();
+                match st.child.as_mut().map(|c| c.try_wait()) {
+                    Some(Ok(Some(_))) => {
+                        st.child = None;
+                        true
+                    }
+                    Some(_) => false,
+                    None => {
+                        p.watching.set(false);
+                        return glib::ControlFlow::Break;
+                    }
+                }
+            };
+            if exited {
+                p.watching.set(false);
+                p.on_child_exit();
+                return glib::ControlFlow::Break;
+            }
+            let promote = {
+                let st = p.st.borrow();
+                st.phase == Phase::Mounting
+                    && (is_mountpoint(&st.dir) || st.started.is_some_and(|t| t.elapsed() >= MOUNT_GRACE))
+            };
+            if promote {
+                p.st.borrow_mut().phase = Phase::Mounted;
+                p.ticks.set(0);
+                p.notify();
+                p.mounted_now();
+            } else if p.st.borrow().phase == Phase::Mounted {
+                let t = p.ticks.get() + 1;
+                p.ticks.set(if t >= PROBE_EVERY_TICKS { 0 } else { t });
+                if t >= PROBE_EVERY_TICKS {
+                    p.check_health(false, None);
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    fn mounted_now(self: &Rc<Self>) {
+        self.check_health(
+            true,
+            Some(Box::new(|p: &Rc<Self>, health| {
+                let Some(target) = p.st.borrow_mut().open_after.take() else { return };
+                match health {
+                    Health::Live => {
+                        if let Some(view) = p.view.borrow().upgrade() {
+                            view.open_target(target, None);
+                        }
+                    }
+                    _ => p.toast("The phone's storage mounted, but it isn't readable yet. Try Open again in a moment."),
+                }
+            })),
+        );
+    }
+
+    fn check_health(self: &Rc<Self>, deep: bool, then: Option<Box<dyn FnOnce(&Rc<Self>, Health)>>) {
+        let dir = {
+            let mut st = self.st.borrow_mut();
+            if st.probing && then.is_none() {
+                return;
+            }
+            st.probing = true;
+            st.dir.clone()
+        };
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let (health, quick) = probe_async(dir, deep).await;
+            let Some(p) = weak.upgrade() else { return };
+            p.st.borrow_mut().probing = false;
+            p.apply_health(health, quick);
+            if let Some(then) = then {
+                then(&p, health);
+            }
+        });
+    }
+
+    fn apply_health(self: &Rc<Self>, health: Health, quick: Option<[Option<usize>; 4]>) {
+        let lost = {
+            let mut st = self.st.borrow_mut();
+            if st.phase != Phase::Mounted || st.busy {
+                return;
+            }
+            st.health = health;
+            if let Some(q) = quick {
+                st.quick = q;
+            }
+            matches!(health, Health::Stale | Health::NotMounted)
+        };
+        if lost {
+            let message = if health == Health::Stale {
+                "The phone's storage mount stopped working (its helper ended), so it was cleared."
+            } else {
+                "The phone's storage is no longer mounted."
+            };
+            self.lost_mount(message);
+        } else {
+            self.notify();
+        }
+    }
+
+    fn lost_mount(self: &Rc<Self>, message: &str) {
+        let dir = self.st.borrow().dir.clone();
+        self.reap_child();
+        cleanup_mount(&dir);
+        self.fail(message);
+        self.maybe_auto_remount();
+    }
+
+    fn maybe_auto_remount(self: &Rc<Self>) {
+        let want = {
+            let st = self.st.borrow();
+            st.connected && st.phase == Phase::Unmounted && !st.busy && !st.auto_suppressed
+        };
+        if want && prefs::load().files.auto_mount {
+            self.start_mount();
+        }
+    }
+
+    fn on_child_exit(self: &Rc<Self>) {
+        let (was_mounting, dir) = {
+            let st = self.st.borrow();
+            (st.phase == Phase::Mounting, st.dir.clone())
+        };
+        cleanup_mount(&dir);
+        let detail = last_log_line();
+        let message = match (was_mounting, detail) {
+            (true, Some(line)) => format!("Could not mount the phone's storage: {line}"),
+            (true, None) => "Could not mount the phone's storage. Is the phone connected?".to_owned(),
+            (false, Some(line)) => format!("The phone's storage was unmounted: {line}"),
+            (false, None) => "The phone's storage was unmounted.".to_owned(),
+        };
+        self.fail(&message);
+        if !was_mounting {
+            self.maybe_auto_remount();
+        }
+    }
+
+    fn unmount(self: &Rc<Self>) {
+        let dir = {
+            let mut st = self.st.borrow_mut();
+            if st.phase != Phase::Mounted || st.busy {
+                return;
+            }
+            st.busy = true;
+            st.auto_suppressed = true;
+            st.dir.clone()
+        };
+        self.notify();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let d = dir.clone();
+            let result = gio::spawn_blocking(move || fusermount_unmount(&d))
+                .await
+                .unwrap_or_else(|_| Err("unmount thread failed".into()));
+            let Some(p) = weak.upgrade() else { return };
+            p.reap_child();
+            {
+                let mut st = p.st.borrow_mut();
+                st.busy = false;
+                st.phase = Phase::Unmounted;
+                st.started = None;
+                st.banner = None;
+            }
+            match result {
+                Ok(()) => p.toast("Phone storage unmounted"),
+                Err(e) => p.toast(&format!("Unmount failed: {e}")),
+            }
+            p.notify();
+        });
+    }
+
+    fn reap_child(&self) {
+        let Some(mut child) = self.st.borrow_mut().child.take() else { return };
+        for _ in 0..25 {
+            match child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => break,
+            }
+        }
+        if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+            // SAFETY: SIGTERM to our own, not-yet-reaped child.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
+        let _ = child.wait();
+    }
+
+    /// Synchronous unmount for app Quit: `fusermount3 -u`, then reap the child, so no stale mount is
+    /// left. A no-op when nothing is mounted. Closing the window to the tray never calls this.
+    pub fn shutdown(&self) {
+        self.share.shutdown();
+        let (child, dir) = {
+            let mut st = self.st.borrow_mut();
+            if st.phase == Phase::Unmounted {
+                return;
+            }
+            st.phase = Phase::Unmounted;
+            (st.child.take(), std::mem::take(&mut st.dir))
+        };
+        let _ = fusermount_unmount(&dir);
+        if let Some(mut child) = child {
+            for _ in 0..50 {
+                match child.try_wait() {
+                    Ok(Some(_)) => return,
+                    Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                    Err(_) => break,
+                }
+            }
+            if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+                // SAFETY: SIGTERM to our own, not-yet-reaped child.
+                unsafe { libc::kill(pid, libc::SIGTERM) };
+            }
+            let _ = child.wait();
+        }
+    }
+
+    fn fail(&self, message: &str) {
+        {
+            let mut st = self.st.borrow_mut();
+            st.phase = Phase::Unmounted;
+            st.busy = false;
+            st.started = None;
+            st.health = Health::NotMounted;
+            st.quick = [None; 4];
+            st.open_after = None;
+            st.banner = Some(message.to_owned());
+        }
+        self.notify();
+    }
 }
 
 pub struct FilesPage {
@@ -249,19 +709,15 @@ pub struct FilesPage {
     location: adw::ActionRow,
     auto_mount: adw::SwitchRow,
     /// The "Share with the phone" section (PC→phone, `smartconnect-files serve`).
+    #[allow(dead_code)]
     share: Rc<ShareSection>,
-    st: RefCell<State>,
-    /// A poll timer is running: don't start a second one.
-    watching: Cell<bool>,
-    /// Watch ticks since the last health probe.
-    ticks: Cell<u32>,
+    service: Rc<MountService>,
     /// A switch/row is being set from the preferences: ignore its change signal.
     syncing: Cell<bool>,
-    on_changed: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 impl FilesPage {
-    pub fn build(toasts: &adw::ToastOverlay) -> (Rc<Self>, gtk::Widget) {
+    pub fn build(toasts: &adw::ToastOverlay, service: Rc<MountService>) -> (Rc<Self>, gtk::Widget) {
         // Page Header
         let (header, _, _) = page_header("Files", "Storage and SFTP share", None::<&gtk::Widget>);
 
@@ -417,7 +873,7 @@ impl FilesPage {
         settings_group.add(&auto_mount);
 
         // ── 4. SFTP Server Section ───────────────────────────────────────────
-        let (share, share_widget) = ShareSection::build(toasts);
+        let (share, share_widget) = ShareSection::build(toasts, service.share_service());
 
         let column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -449,48 +905,16 @@ impl FilesPage {
             location,
             auto_mount,
             share,
-            st: RefCell::new(State {
-                connected: false,
-                phase: Phase::Unmounted,
-                child: None,
-                dir: PathBuf::new(),
-                started: None,
-                busy: false,
-                auto_suppressed: false,
-                health: Health::NotMounted,
-                quick: [None; 4],
-                probing: false,
-                open_after: None,
-            }),
-            watching: Cell::new(false),
-            ticks: Cell::new(0),
+            service,
             syncing: Cell::new(false),
-            on_changed: RefCell::default(),
         });
 
-        let weak = Rc::downgrade(&page);
-        page.share.connect_changed(move || {
-            if let Some(p) = weak.upgrade() {
-                if let Some(f) = p.on_changed.borrow().as_ref() {
-                    f();
-                }
-            }
-        });
+        page.service.attach(&page);
         *page_ref.borrow_mut() = Some(Rc::downgrade(&page));
         page.connect_signals(&change);
         page.sync_from_prefs();
         page.refresh();
-
-        let dir = page.mount_dir();
-        glib::spawn_future_local(async move {
-            let _ = gio::spawn_blocking(move || {
-                if is_stale(&dir) {
-                    eprintln!("smartconnect-gui: clearing a stale mount at {}", dir.display());
-                    let _ = fusermount_unmount(&dir);
-                }
-            })
-            .await;
-        });
+        page.service.clean_stale_async();
 
         (page, page_scroller(&column, crate::tokens::CONTENT_MAX_WIDTH).upcast())
     }
@@ -499,13 +923,13 @@ impl FilesPage {
         let weak = Rc::downgrade(self);
         self.mount.connect_clicked(move |_| {
             if let Some(p) = weak.upgrade() {
-                p.start_mount();
+                p.service.start_mount();
             }
         });
         let weak = Rc::downgrade(self);
         self.unmount.connect_clicked(move |_| {
             if let Some(p) = weak.upgrade() {
-                p.unmount();
+                p.service.unmount();
             }
         });
         let weak = Rc::downgrade(self);
@@ -528,70 +952,28 @@ impl FilesPage {
         });
     }
 
-    pub fn set_connected(self: &Rc<Self>, connected: bool) {
-        self.share.set_connected(connected);
-        let changed = {
-            let mut st = self.st.borrow_mut();
-            let was = std::mem::replace(&mut st.connected, connected);
-            if !connected {
-                st.auto_suppressed = false; // a fresh connection may auto-mount again
-            }
-            was != connected
-        };
-        if changed {
-            self.refresh();
-            // Auto-mount on the connect transition, if asked and nothing is mounted yet.
-            let want_auto = {
-                let st = self.st.borrow();
-                connected && st.phase == Phase::Unmounted && !st.busy && !st.auto_suppressed
-            };
-            if want_auto && prefs::load().files.auto_mount {
-                self.start_mount();
-            }
-        }
+    pub fn set_connected(&self, connected: bool) {
+        self.service.set_connected(connected);
     }
 
     pub fn connect_changed(&self, f: impl Fn() + 'static) {
-        *self.on_changed.borrow_mut() = Some(Box::new(f));
+        self.service.connect_changed(f);
     }
 
     pub fn is_mounted(&self) -> bool {
-        self.st.borrow().phase == Phase::Mounted
+        self.service.is_mounted()
     }
 
     pub fn mount_status_label(&self) -> String {
-        let p = prefs::load().files;
-        let st = self.st.borrow();
-        match st.phase {
-            Phase::Mounted => match st.health {
-                Health::Offline => "Mounted · phone offline".to_owned(),
-                Health::Unresponsive => "Mounted · not responding".to_owned(),
-                _ => "Mounted Read-Only".to_owned(),
-            },
-            Phase::Mounting => "Mounting…".to_owned(),
-            Phase::Unmounted => {
-                if p.auto_mount {
-                    "Auto-mount ready".to_owned()
-                } else {
-                    "Ready to mount".to_owned()
-                }
-            }
-        }
+        self.service.mount_status_label()
     }
 
     pub fn share_status_label(&self) -> String {
-        self.share.status_summary()
+        self.service.share_status_label()
     }
 
-    pub fn toggle_mount(self: &Rc<Self>) {
-        let phase = self.st.borrow().phase;
-        let connected = self.st.borrow().connected;
-        match phase {
-            Phase::Mounted => self.unmount(),
-            Phase::Mounting => self.toast("Mount already in progress…"),
-            Phase::Unmounted if connected => self.start_mount(),
-            Phase::Unmounted => self.toast("Connect your phone first to mount its storage"),
-        }
+    pub fn toggle_mount(&self) {
+        self.service.toggle_mount();
     }
 
     /// Sets the Storage widgets from the preferences.
@@ -625,9 +1007,7 @@ impl FilesPage {
         if let Err(e) = prefs::save(&prefs) {
             eprintln!("smartconnect-gui: could not save the auto-mount setting: {e}");
         }
-        if let Some(f) = self.on_changed.borrow().as_ref() {
-            f();
-        }
+        self.service.notify();
     }
 
     /// Opens a folder chooser to pick where the phone's storage is mounted.
@@ -661,277 +1041,7 @@ impl FilesPage {
             eprintln!("smartconnect-gui: could not save the mount folder: {e}");
         }
         self.location.set_subtitle(&self.location_text(&prefs.files));
-        if let Some(f) = self.on_changed.borrow().as_ref() {
-            f();
-        }
-    }
-
-    /// The folder to mount: the configured one expanded (blank → `~/Phone`).
-    fn mount_dir(&self) -> PathBuf {
-        prefs::load().files.mount_path()
-    }
-
-    // ── Mount ─────────────────────────────────────────────────────────────────
-
-    fn start_mount(self: &Rc<Self>) {
-        {
-            let st = self.st.borrow();
-            if st.phase != Phase::Unmounted || st.busy {
-                return;
-            }
-        }
-        self.banner.set_revealed(false);
-        let dir = self.mount_dir();
-        // A helper that died (crash, kill -9, logout) can leave a stale FUSE mount here; `stat`,
-        // `mkdir` and the mount itself would fail on it. Clear it lazily (instant, no server involved).
-        if is_stale(&dir) {
-            let _ = fusermount_unmount(&dir);
-        }
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.fail(&format!("Could not create {}: {e}", dir.display()));
-            return;
-        }
-        if is_mountpoint(&dir) {
-            self.fail(&format!(
-                "{} is already mounted by another program (the Noctalia panel?). Unmount it there, or with fusermount3 -u.",
-                dir.display()
-            ));
-            return;
-        }
-        let child = match spawn_mount(&dir) {
-            Ok(child) => child,
-            Err(e) => {
-                self.fail(&e);
-                return;
-            }
-        };
-        {
-            let mut st = self.st.borrow_mut();
-            st.phase = Phase::Mounting;
-            st.child = Some(child);
-            st.dir = dir;
-            st.started = Some(Instant::now());
-        }
-        self.refresh();
-        self.watch();
-    }
-
-    /// Polls the mount child while it runs: promote Mounting → Mounted once the folder is a mount
-    /// point (or the grace period passes), catch an exit (a quick failure during Mounting, or the
-    /// helper ending later), and every few seconds check that a mounted folder isn't stale. A
-    /// deliberate unmount (`busy`) owns the reaping itself, so the timer just steps aside then.
-    fn watch(self: &Rc<Self>) {
-        if self.watching.replace(true) {
-            return;
-        }
-        let weak = Rc::downgrade(self);
-        glib::timeout_add_local(Duration::from_millis(500), move || {
-            let Some(p) = weak.upgrade() else { return glib::ControlFlow::Break };
-            // An unmount is reaping the child; stop polling and let it finish.
-            if p.st.borrow().busy {
-                p.watching.set(false);
-                return glib::ControlFlow::Break;
-            }
-            let exited = {
-                let mut st = p.st.borrow_mut();
-                match st.child.as_mut().map(|c| c.try_wait()) {
-                    Some(Ok(Some(_))) => {
-                        st.child = None;
-                        true
-                    }
-                    // Still running, or a transient wait error: nothing to do here.
-                    Some(_) => false,
-                    // No child (already handled elsewhere): stop polling.
-                    None => {
-                        p.watching.set(false);
-                        return glib::ControlFlow::Break;
-                    }
-                }
-            };
-            if exited {
-                p.watching.set(false);
-                p.on_child_exit();
-                return glib::ControlFlow::Break;
-            }
-            // Still running: in Mounting, become Mounted once the mount shows up (or grace passes).
-            let promote = {
-                let st = p.st.borrow();
-                st.phase == Phase::Mounting
-                    && (is_mountpoint(&st.dir) || st.started.is_some_and(|t| t.elapsed() >= MOUNT_GRACE))
-            };
-            if promote {
-                p.st.borrow_mut().phase = Phase::Mounted;
-                p.ticks.set(0);
-                p.refresh();
-                p.mounted_now();
-            } else if p.st.borrow().phase == Phase::Mounted {
-                let t = p.ticks.get() + 1;
-                p.ticks.set(if t >= PROBE_EVERY_TICKS { 0 } else { t });
-                if t >= PROBE_EVERY_TICKS {
-                    p.check_health(false, None);
-                }
-            }
-            glib::ControlFlow::Continue
-        });
-    }
-
-    /// The mount just came up: look at it properly (quick folders), then open whatever Open or a
-    /// quick folder asked for while it was (re)mounting.
-    fn mounted_now(self: &Rc<Self>) {
-        self.check_health(
-            true,
-            Some(Box::new(|p: &Rc<Self>, health| {
-                let Some(target) = p.st.borrow_mut().open_after.take() else { return };
-                match health {
-                    Health::Live => p.open_target(target, None),
-                    _ => p.toast("The phone's storage mounted, but it isn't readable yet. Try Open again in a moment."),
-                }
-            })),
-        );
-    }
-
-    /// Probes the mount off the main thread (`deep`: list it and find the quick folders; else a
-    /// cheap `stat` that still catches a stale mount), records the result, deals with a lost mount,
-    /// then runs `then` with the health.
-    fn check_health(self: &Rc<Self>, deep: bool, then: Option<Box<dyn FnOnce(&Rc<Self>, Health)>>) {
-        let dir = {
-            let mut st = self.st.borrow_mut();
-            if st.probing && then.is_none() {
-                return; // a periodic probe while another one runs: skip it
-            }
-            st.probing = true;
-            st.dir.clone()
-        };
-        let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let (health, quick) = probe_async(dir, deep).await;
-            let Some(p) = weak.upgrade() else { return };
-            p.st.borrow_mut().probing = false;
-            p.apply_health(health, quick);
-            if let Some(then) = then {
-                then(&p, health);
-            }
-        });
-    }
-
-    fn apply_health(self: &Rc<Self>, health: Health, quick: Option<[Option<usize>; 4]>) {
-        let lost = {
-            let mut st = self.st.borrow_mut();
-            if st.phase != Phase::Mounted || st.busy {
-                return; // stale result for a mount that changed meanwhile
-            }
-            st.health = health;
-            if let Some(q) = quick {
-                st.quick = q;
-            }
-            matches!(health, Health::Stale | Health::NotMounted)
-        };
-        if lost {
-            let message = if health == Health::Stale {
-                "The phone's storage mount stopped working (its helper ended), so it was cleared."
-            } else {
-                "The phone's storage is no longer mounted."
-            };
-            self.lost_mount(message);
-        } else {
-            self.refresh();
-        }
-    }
-
-    /// Our mount is gone or dead while we thought it was up: stop the helper (it may be wedged),
-    /// clear the mount point, show it as not mounted, and remount if that's wanted.
-    fn lost_mount(self: &Rc<Self>, message: &str) {
-        let dir = self.st.borrow().dir.clone();
-        self.reap_child();
-        cleanup_mount(&dir);
-        self.fail(message);
-        self.maybe_auto_remount();
-    }
-
-    /// Remounts when "Mount automatically when connected" is on, the phone is connected, and the
-    /// user didn't just unmount.
-    fn maybe_auto_remount(self: &Rc<Self>) {
-        let want = {
-            let st = self.st.borrow();
-            st.connected && st.phase == Phase::Unmounted && !st.busy && !st.auto_suppressed
-        };
-        if want && prefs::load().files.auto_mount {
-            self.start_mount();
-        }
-    }
-
-    /// The mount child exited on its own. During Mounting that's a failed mount (show the log line);
-    /// after Mounted the helper ended (it gave up after a long outage, or crashed). Either way the
-    /// mount point is cleared — stale or not — and the page goes back to Unmounted.
-    fn on_child_exit(self: &Rc<Self>) {
-        let (was_mounting, dir) = {
-            let st = self.st.borrow();
-            (st.phase == Phase::Mounting, st.dir.clone())
-        };
-        // A helper that died without unmounting leaves a (stale) FUSE mount behind; clear it.
-        cleanup_mount(&dir);
-        let detail = last_log_line();
-        let message = match (was_mounting, detail) {
-            (true, Some(line)) => format!("Could not mount the phone's storage: {line}"),
-            (true, None) => "Could not mount the phone's storage. Is the phone connected?".to_owned(),
-            (false, Some(line)) => format!("The phone's storage was unmounted: {line}"),
-            (false, None) => "The phone's storage was unmounted.".to_owned(),
-        };
-        self.fail(&message);
-        if !was_mounting {
-            self.maybe_auto_remount();
-        }
-    }
-
-    // ── Unmount ───────────────────────────────────────────────────────────────
-
-    fn unmount(self: &Rc<Self>) {
-        let dir = {
-            let mut st = self.st.borrow_mut();
-            if st.phase != Phase::Mounted || st.busy {
-                return;
-            }
-            st.busy = true;
-            st.auto_suppressed = true; // don't auto-remount right after a manual unmount
-            st.dir.clone()
-        };
-        self.refresh();
-        let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let d = dir.clone();
-            let result = gio::spawn_blocking(move || fusermount_unmount(&d)).await.unwrap_or_else(|_| Err("unmount thread failed".into()));
-            let Some(p) = weak.upgrade() else { return };
-            p.reap_child();
-            {
-                let mut st = p.st.borrow_mut();
-                st.busy = false;
-                st.phase = Phase::Unmounted;
-                st.started = None;
-            }
-            match result {
-                Ok(()) => p.toast("Phone storage unmounted"),
-                Err(e) => p.toast(&format!("Unmount failed: {e}")),
-            }
-            p.banner.set_revealed(false);
-            p.refresh();
-        });
-    }
-
-    /// Reaps the mount child: it exits once the mount is gone; SIGTERM then wait if it lingers.
-    fn reap_child(&self) {
-        let Some(mut child) = self.st.borrow_mut().child.take() else { return };
-        for _ in 0..25 {
-            match child.try_wait() {
-                Ok(Some(_)) => return,
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                Err(_) => break,
-            }
-        }
-        if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-            // SAFETY: SIGTERM to our own, not-yet-reaped child.
-            unsafe { libc::kill(pid, libc::SIGTERM) };
-        }
-        let _ = child.wait();
+        self.service.notify();
     }
 
     // ── Open ──────────────────────────────────────────────────────────────────
@@ -939,20 +1049,21 @@ impl FilesPage {
     /// **Open in Files** (`None`) or a quick folder (`Some(i)`): checks the mount first. Live →
     /// open; phone offline / not responding → say so; stale or gone → remount, then open.
     fn open_checked(self: &Rc<Self>, target: Option<usize>, button: &gtk::Button) {
-        if self.st.borrow().phase == Phase::Mounting {
-            self.st.borrow_mut().open_after = Some(target);
+        if self.service.st.borrow().phase == Phase::Mounting {
+            self.service.st.borrow_mut().open_after = Some(target);
             self.toast("Still mounting; it opens when ready");
             return;
         }
         let parent = button.root().and_downcast::<gtk::Window>().map(|w| w.downgrade());
-        self.check_health(
+        self.service.check_health(
             true,
-            Some(Box::new(move |p: &Rc<Self>, health| {
+            Some(Box::new(move |svc: &Rc<MountService>, health| {
+                let Some(p) = svc.view.borrow().upgrade() else { return };
                 let parent = parent.and_then(|w| w.upgrade());
                 match health {
                     Health::Live => p.open_target(target, parent.as_ref()),
-                    Health::Offline => p.toast("The phone is offline right now. Its storage reconnects by itself when the phone is back."),
-                    Health::Unresponsive => p.toast("The phone's storage isn't responding. Try again in a moment."),
+                    Health::Offline => svc.toast("The phone is offline right now. Its storage reconnects by itself when the phone is back."),
+                    Health::Unresponsive => svc.toast("The phone's storage isn't responding. Try again in a moment."),
                     Health::Stale | Health::NotMounted => p.remount_then_open(target),
                 }
             })),
@@ -960,15 +1071,15 @@ impl FilesPage {
     }
 
     /// The mount was lost (and already cleared by `apply_health`): mount again, open when up.
-    fn remount_then_open(self: &Rc<Self>, target: Option<usize>) {
-        if !self.st.borrow().connected {
+    fn remount_then_open(&self, target: Option<usize>) {
+        if !self.service.st.borrow().connected {
             self.toast("Connect the phone to open its storage");
             return;
         }
-        self.st.borrow_mut().auto_suppressed = false;
-        self.start_mount(); // may already be under way (auto-mount)
-        if self.st.borrow().phase == Phase::Mounting {
-            self.st.borrow_mut().open_after = Some(target);
+        self.service.st.borrow_mut().auto_suppressed = false;
+        self.service.start_mount(); // may already be under way (auto-mount)
+        if self.service.st.borrow().phase == Phase::Mounting {
+            self.service.st.borrow_mut().open_after = Some(target);
             self.toast("Remounting the phone's storage…");
         }
     }
@@ -976,7 +1087,7 @@ impl FilesPage {
     /// Opens the mount (`None`) or a quick folder's existing subfolder in the file manager.
     fn open_target(&self, target: Option<usize>, parent: Option<&gtk::Window>) {
         let (dir, sub) = {
-            let st = self.st.borrow();
+            let st = self.service.st.borrow();
             (st.dir.clone(), target.map(|i| st.quick[i].map(|c| QUICK[i].1[c])))
         };
         let path = match sub {
@@ -1000,64 +1111,24 @@ impl FilesPage {
         });
     }
 
-    // ── Teardown on Quit ────────────────────────────────────────────────────────
-
-    /// Synchronous unmount for app Quit: `fusermount3 -u`, then reap the child, so no stale mount is
-    /// left. A no-op when nothing is mounted. Closing the window to the tray never calls this.
-    pub fn shutdown(&self) {
-        self.share.shutdown();
-        let (child, dir) = {
-            let mut st = self.st.borrow_mut();
-            if st.phase == Phase::Unmounted {
-                return;
-            }
-            st.phase = Phase::Unmounted;
-            (st.child.take(), std::mem::take(&mut st.dir))
-        };
-        let _ = fusermount_unmount(&dir);
-        if let Some(mut child) = child {
-            for _ in 0..50 {
-                match child.try_wait() {
-                    Ok(Some(_)) => return,
-                    Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                    Err(_) => break,
-                }
-            }
-            if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-                // SAFETY: SIGTERM to our own, not-yet-reaped child.
-                unsafe { libc::kill(pid, libc::SIGTERM) };
-            }
-            let _ = child.wait();
-        }
-    }
-
     // ── View ─────────────────────────────────────────────────────────────────
-
-    /// Goes back to the unmounted state and shows `message` in the error banner.
-    fn fail(self: &Rc<Self>, message: &str) {
-        {
-            let mut st = self.st.borrow_mut();
-            st.phase = Phase::Unmounted;
-            st.busy = false;
-            st.started = None;
-            st.health = Health::NotMounted;
-            st.quick = [None; 4];
-            st.open_after = None;
-        }
-        self.banner.set_title(message);
-        self.banner.set_revealed(true);
-        self.refresh();
-    }
 
     fn toast(&self, message: &str) {
         self.toasts.add_toast(adw::Toast::new(message));
     }
 
     fn refresh(&self) {
-        let st = self.st.borrow();
+        let st = self.service.st.borrow();
         let p = &st.phase;
         let mounted = *p == Phase::Mounted;
         let mounting = *p == Phase::Mounting;
+
+        if let Some(msg) = &st.banner {
+            self.banner.set_title(msg);
+            self.banner.set_revealed(true);
+        } else {
+            self.banner.set_revealed(false);
+        }
 
         self.title.set_label(match p {
             Phase::Unmounted => "Phone storage",
@@ -1099,10 +1170,6 @@ impl FilesPage {
 
         // The folder can only be changed while nothing is mounted.
         self.location.set_sensitive(*p == Phase::Unmounted && !st.busy);
-        drop(st);
-        if let Some(f) = self.on_changed.borrow().as_ref() {
-            f();
-        }
     }
 }
 

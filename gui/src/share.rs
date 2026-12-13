@@ -22,7 +22,7 @@ use std::cell::RefCell;
 use std::fs::File;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
@@ -118,6 +118,41 @@ struct State {
     /// Byte offset + latest milestone read from `log_path()` so `refresh` only scans new lines.
     log_offset: u64,
     log_milestone: Milestone,
+    /// Reused tail buffer so 1 s polling never allocates fresh Vec<u8>s.
+    log_buf: Vec<u8>,
+}
+
+fn read_tail_into(path: &std::path::Path, mut from_offset: Option<&mut u64>, max_bytes: u64, buf: &mut Vec<u8>) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    buf.clear();
+    let Ok(mut f) = File::open(path) else { return false };
+    let Ok(len) = f.metadata().map(|m| m.len()) else { return false };
+    let start = match from_offset.as_deref().copied() {
+        Some(offset) => {
+            if len == offset {
+                return false;
+            }
+            let off = if len < offset {
+                if let Some(o) = from_offset.as_deref_mut() {
+                    *o = 0;
+                }
+                0
+            } else {
+                offset
+            };
+            if len.saturating_sub(off) > max_bytes { len - max_bytes } else { off }
+        }
+        None => len.saturating_sub(max_bytes),
+    };
+    if f.seek(SeekFrom::Start(start)).is_ok() && f.read_to_end(buf).is_ok() {
+        if let Some(offset) = from_offset {
+            *offset = start + buf.len() as u64;
+        }
+        true
+    } else {
+        buf.clear();
+        false
+    }
 }
 
 impl State {
@@ -125,90 +160,34 @@ impl State {
         if self.log_milestone == Milestone::PhoneConnected {
             return Milestone::PhoneConnected;
         }
-        use std::io::{Read, Seek, SeekFrom};
-        let Ok(mut f) = File::open(log_path()) else { return self.log_milestone };
-        let Ok(len) = f.metadata().map(|m| m.len()) else { return self.log_milestone };
-        if len < self.log_offset {
-            self.log_offset = 0;
-            self.log_milestone = Milestone::Starting;
-        }
-        if len == self.log_offset {
-            return self.log_milestone;
-        }
-        let start = if len.saturating_sub(self.log_offset) > 32 * 1024 {
-            len - 32 * 1024
-        } else {
-            self.log_offset
-        };
-        if f.seek(SeekFrom::Start(start)).is_ok() {
-            let mut buf = Vec::new();
-            if f.read_to_end(&mut buf).is_ok() {
-                self.log_offset = start + buf.len() as u64;
-                let text = String::from_utf8_lossy(&buf);
-                self.log_milestone = milestone_step(self.log_milestone, &text);
+        let prev_offset = self.log_offset;
+        if read_tail_into(&log_path(), Some(&mut self.log_offset), 32 * 1024, &mut self.log_buf) {
+            if self.log_offset < prev_offset {
+                self.log_milestone = Milestone::Starting;
+            }
+            let text = String::from_utf8_lossy(&self.log_buf);
+            self.log_milestone = milestone_step(self.log_milestone, &text);
+            self.log_buf.clear();
+            if self.log_buf.capacity() > 32 * 1024 {
+                self.log_buf.shrink_to(4096);
             }
         }
         self.log_milestone
     }
 }
 
-pub struct ShareSection {
-    toasts: adw::ToastOverlay,
-    switch: adw::SwitchRow,
-    folder: adw::ActionRow,
-    hidden: adw::SwitchRow,
-    delete: adw::SwitchRow,
-    status: adw::ActionRow,
+/// Non-GTK supervisor for `smartconnect-files serve` so background / tray mode keeps folder
+/// sharing running without constructing any GTK widgets.
+pub struct ShareService {
     st: RefCell<State>,
-    /// The switch is being set from the preferences: ignore its change signal.
-    syncing: std::cell::Cell<bool>,
     watching: std::cell::Cell<bool>,
+    view: RefCell<Weak<ShareSection>>,
     on_changed: RefCell<Option<Box<dyn Fn()>>>,
 }
 
-impl ShareSection {
-    pub fn build(toasts: &adw::ToastOverlay) -> (Rc<Self>, gtk::Widget) {
-        let switch = adw::SwitchRow::builder()
-            .title("Share a folder with the phone")
-            .subtitle("The phone can browse it in its Files app while it's connected")
-            .build();
-        let folder = adw::ActionRow::builder().title("Shared folder").use_markup(false).build();
-        let open = gtk::Button::builder()
-            .icon_name("folder-open-symbolic")
-            .tooltip_text("Open the shared folder")
-            .valign(gtk::Align::Center)
-            .css_classes(["sc-btn-icon"])
-            .build();
-        let change = crate::components::row_action_button("Change…", false);
-        folder.add_suffix(&open);
-        folder.add_suffix(&change);
-        let hidden = adw::SwitchRow::builder()
-            .title("Include hidden files")
-            .subtitle("Files and folders whose names start with a dot, such as ~/.ssh")
-            .build();
-        let delete = adw::SwitchRow::builder()
-            .title("Let the phone delete files")
-            .subtitle("Deleted files go to the Trash, so you can restore them")
-            .build();
-        let status = adw::ActionRow::builder().title("Status").use_markup(false).subtitle_selectable(true).build();
-        let group = adw::PreferencesGroup::builder()
-            .title("SFTP server")
-            .description("The phone sees the folder in its Files app and in Smart Connect's Files tab. It can open and copy files, but not change them.")
-            .css_classes(["sc-pref-group"])
-            .build();
-        group.add(&switch);
-        group.add(&folder);
-        group.add(&hidden);
-        group.add(&delete);
-        group.add(&status);
-
-        let section = Rc::new(Self {
-            toasts: toasts.clone(),
-            switch,
-            folder,
-            hidden,
-            delete,
-            status,
+impl ShareService {
+    pub fn new() -> Rc<Self> {
+        Rc::new(Self {
             st: RefCell::new(State {
                 connected: false,
                 child: None,
@@ -217,58 +196,20 @@ impl ShareSection {
                 restart_pending: false,
                 log_offset: 0,
                 log_milestone: Milestone::Starting,
+                log_buf: Vec::new(),
             }),
-            syncing: std::cell::Cell::new(false),
             watching: std::cell::Cell::new(false),
+            view: RefCell::default(),
             on_changed: RefCell::default(),
-        });
-        section.connect_signals(&open, &change);
-        section.sync_from_prefs();
-        section.refresh();
-        (section, group.upcast())
+        })
     }
 
-    fn connect_signals(self: &Rc<Self>, open: &gtk::Button, change: &gtk::Button) {
-        let weak = Rc::downgrade(self);
-        self.switch.connect_active_notify(move |row| {
-            if let Some(s) = weak.upgrade() {
-                s.toggled(row.is_active());
-            }
-        });
-        let weak = Rc::downgrade(self);
-        self.hidden.connect_active_notify(move |row| {
-            if let Some(s) = weak.upgrade() {
-                s.hidden_toggled(row.is_active());
-            }
-        });
-        let weak = Rc::downgrade(self);
-        self.delete.connect_active_notify(move |row| {
-            if let Some(s) = weak.upgrade() {
-                s.delete_toggled(row.is_active());
-            }
-        });
-        let weak = Rc::downgrade(self);
-        open.connect_clicked(move |b| {
-            if let Some(s) = weak.upgrade() {
-                s.open_folder(b);
-            }
-        });
-        let weak = Rc::downgrade(self);
-        change.connect_clicked(move |b| {
-            if let Some(s) = weak.upgrade() {
-                s.choose_folder(b);
-            }
-        });
+    fn attach(&self, view: &Rc<ShareSection>) {
+        *self.view.borrow_mut() = Rc::downgrade(view);
     }
 
-    fn sync_from_prefs(&self) {
-        let p = prefs::load().files;
-        self.syncing.set(true);
-        self.switch.set_active(p.share);
-        self.hidden.set_active(p.share_hidden);
-        self.delete.set_active(!p.share_read_only);
-        self.syncing.set(false);
-        self.folder.set_subtitle(&folder_text(&p));
+    pub fn detach_view(&self) {
+        *self.view.borrow_mut() = Weak::new();
     }
 
     pub fn set_connected(self: &Rc<Self>, connected: bool) {
@@ -276,13 +217,10 @@ impl ShareSection {
         if changed && connected {
             self.start_if_wanted();
         }
-        self.refresh();
+        self.notify();
     }
 
     fn toggled(self: &Rc<Self>, on: bool) {
-        if self.syncing.get() {
-            return;
-        }
         let mut prefs = prefs::load();
         if prefs.files.share != on {
             prefs.files.share = on;
@@ -296,39 +234,7 @@ impl ShareSection {
         } else {
             self.stop();
         }
-        self.refresh();
-    }
-
-    /// Persists *Include hidden files* and restarts a running share with it.
-    fn hidden_toggled(self: &Rc<Self>, on: bool) {
-        if self.syncing.get() {
-            return;
-        }
-        let mut prefs = prefs::load();
-        if prefs.files.share_hidden == on {
-            return;
-        }
-        prefs.files.share_hidden = on;
-        if let Err(e) = prefs::save(&prefs) {
-            eprintln!("smartconnect-gui: could not save the hidden-files setting: {e}");
-        }
-        self.restart_if_running();
-    }
-
-    /// Persists *Let the phone delete files* and restarts a running share with it.
-    fn delete_toggled(self: &Rc<Self>, on: bool) {
-        if self.syncing.get() {
-            return;
-        }
-        let mut prefs = prefs::load();
-        if prefs.files.share_read_only == !on {
-            return;
-        }
-        prefs.files.share_read_only = !on;
-        if let Err(e) = prefs::save(&prefs) {
-            eprintln!("smartconnect-gui: could not save the delete setting: {e}");
-        }
-        self.restart_if_running();
+        self.notify();
     }
 
     fn restart_if_running(self: &Rc<Self>) {
@@ -338,7 +244,6 @@ impl ShareSection {
         }
     }
 
-    /// Starts `serve` when sharing is on, the phone is connected and nothing runs yet.
     fn start_if_wanted(self: &Rc<Self>) {
         {
             let st = self.st.borrow();
@@ -350,7 +255,7 @@ impl ShareSection {
         let dir = p.share_path();
         if let Err(e) = std::fs::create_dir_all(&dir) {
             self.st.borrow_mut().error = Some(format!("Could not create {}: {e}", dir.display()));
-            self.refresh();
+            self.notify();
             return;
         }
         match spawn_serve(&dir, p.share_hidden, p.share_read_only) {
@@ -364,7 +269,7 @@ impl ShareSection {
             }
             Err(e) => self.st.borrow_mut().error = Some(e),
         }
-        self.refresh();
+        self.notify();
         self.watch();
     }
 
@@ -395,14 +300,27 @@ impl ShareSection {
                 s.on_exit(status);
                 return glib::ControlFlow::Break;
             }
-            s.refresh();
+            s.notify();
             glib::ControlFlow::Continue
         });
     }
 
     fn on_exit(self: &Rc<Self>, status: std::process::ExitStatus) {
-        let log = std::fs::read_to_string(log_path()).unwrap_or_default();
-        let reason = last_log_line(&log).unwrap_or_else(|| format!("the share helper exited ({status})"));
+        let reason = {
+            let mut st = self.st.borrow_mut();
+            let mut tail = std::mem::take(&mut st.log_buf);
+            let got = read_tail_into(&log_path(), None, 16 * 1024, &mut tail);
+            let msg = if got {
+                let text = String::from_utf8_lossy(&tail);
+                last_log_line(&text)
+            } else {
+                None
+            };
+            tail.clear();
+            tail.shrink_to(0);
+            st.log_buf = tail;
+            msg.unwrap_or_else(|| format!("the share helper exited ({status})"))
+        };
         let retry = {
             let mut st = self.st.borrow_mut();
             st.error = Some(reason);
@@ -411,7 +329,7 @@ impl ShareSection {
             st.restart_pending |= retry;
             retry
         };
-        self.refresh();
+        self.notify();
         if retry {
             let weak = Rc::downgrade(self);
             glib::timeout_add_local_once(RESTART_DELAY, move || {
@@ -470,41 +388,197 @@ impl ShareSection {
         }
     }
 
-    fn refresh(&self) {
+    fn status_text(&self) -> String {
         let p = prefs::load().files;
-        let text = {
-            let mut st = self.st.borrow_mut();
-            if st.child.is_some() {
-                match st.update_milestone() {
-                    Milestone::PhoneConnected => {
-                        "The phone has the folder: Smart Connect's Files tab, or the phone's Files app.".to_owned()
-                    }
-                    Milestone::Offered => {
-                        let since = *st.offered_at.get_or_insert_with(Instant::now);
-                        if since.elapsed() >= CONNECT_HINT_AFTER {
-                            "The phone hasn't connected yet. Check that TCP port 2049 is open in your firewall \
-                             (in the zone of your Wi-Fi connection)."
-                                .to_owned()
-                        } else {
-                            "Waiting for the phone to connect…".to_owned()
-                        }
-                    }
-                    Milestone::Waiting | Milestone::Starting => "Waiting for the phone…".to_owned(),
+        let mut st = self.st.borrow_mut();
+        if st.child.is_some() {
+            match st.update_milestone() {
+                Milestone::PhoneConnected => {
+                    "The phone has the folder: Smart Connect's Files tab, or the phone's Files app.".to_owned()
                 }
-            } else if let Some(e) = &st.error {
-                format!("Stopped: {e}")
-            } else if !p.share {
-                "Off".to_owned()
-            } else if !st.connected {
-                "Starts when the phone connects".to_owned()
-            } else {
-                "Starting…".to_owned()
+                Milestone::Offered => {
+                    let since = *st.offered_at.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= CONNECT_HINT_AFTER {
+                        "The phone hasn't connected yet. Check that TCP port 2049 is open in your firewall \
+                         (in the zone of your Wi-Fi connection)."
+                            .to_owned()
+                    } else {
+                        "Waiting for the phone to connect…".to_owned()
+                    }
+                }
+                Milestone::Waiting | Milestone::Starting => "Waiting for the phone…".to_owned(),
             }
-        };
-        self.status.set_subtitle(&text);
+        } else if let Some(e) = &st.error {
+            format!("Stopped: {e}")
+        } else if !p.share {
+            "Off".to_owned()
+        } else if !st.connected {
+            "Starts when the phone connects".to_owned()
+        } else {
+            "Starting…".to_owned()
+        }
+    }
+
+    fn notify(&self) {
+        if let Some(view) = self.view.borrow().upgrade() {
+            view.refresh();
+        }
         if let Some(f) = self.on_changed.borrow().as_ref() {
             f();
         }
+    }
+}
+
+pub struct ShareSection {
+    toasts: adw::ToastOverlay,
+    switch: adw::SwitchRow,
+    folder: adw::ActionRow,
+    hidden: adw::SwitchRow,
+    delete: adw::SwitchRow,
+    status: adw::ActionRow,
+    service: Rc<ShareService>,
+    /// The switch is being set from the preferences: ignore its change signal.
+    syncing: std::cell::Cell<bool>,
+}
+
+impl ShareSection {
+    pub fn build(toasts: &adw::ToastOverlay, service: Rc<ShareService>) -> (Rc<Self>, gtk::Widget) {
+        let switch = adw::SwitchRow::builder()
+            .title("Share a folder with the phone")
+            .subtitle("The phone can browse it in its Files app while it's connected")
+            .build();
+        let folder = adw::ActionRow::builder().title("Shared folder").use_markup(false).build();
+        let open = gtk::Button::builder()
+            .icon_name("folder-open-symbolic")
+            .tooltip_text("Open the shared folder")
+            .valign(gtk::Align::Center)
+            .css_classes(["sc-btn-icon"])
+            .build();
+        let change = crate::components::row_action_button("Change…", false);
+        folder.add_suffix(&open);
+        folder.add_suffix(&change);
+        let hidden = adw::SwitchRow::builder()
+            .title("Include hidden files")
+            .subtitle("Files and folders whose names start with a dot, such as ~/.ssh")
+            .build();
+        let delete = adw::SwitchRow::builder()
+            .title("Let the phone delete files")
+            .subtitle("Deleted files go to the Trash, so you can restore them")
+            .build();
+        let status = adw::ActionRow::builder().title("Status").use_markup(false).subtitle_selectable(true).build();
+        let group = adw::PreferencesGroup::builder()
+            .title("SFTP server")
+            .description("The phone sees the folder in its Files app and in Smart Connect's Files tab. It can open and copy files, but not change them.")
+            .css_classes(["sc-pref-group"])
+            .build();
+        group.add(&switch);
+        group.add(&folder);
+        group.add(&hidden);
+        group.add(&delete);
+        group.add(&status);
+
+        let section = Rc::new(Self {
+            toasts: toasts.clone(),
+            switch,
+            folder,
+            hidden,
+            delete,
+            status,
+            service,
+            syncing: std::cell::Cell::new(false),
+        });
+        section.service.attach(&section);
+        section.connect_signals(&open, &change);
+        section.sync_from_prefs();
+        section.refresh();
+        (section, group.upcast())
+    }
+
+    fn connect_signals(self: &Rc<Self>, open: &gtk::Button, change: &gtk::Button) {
+        let weak = Rc::downgrade(self);
+        self.switch.connect_active_notify(move |row| {
+            if let Some(s) = weak.upgrade() {
+                s.toggled(row.is_active());
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.hidden.connect_active_notify(move |row| {
+            if let Some(s) = weak.upgrade() {
+                s.hidden_toggled(row.is_active());
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.delete.connect_active_notify(move |row| {
+            if let Some(s) = weak.upgrade() {
+                s.delete_toggled(row.is_active());
+            }
+        });
+        let weak = Rc::downgrade(self);
+        open.connect_clicked(move |b| {
+            if let Some(s) = weak.upgrade() {
+                s.open_folder(b);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        change.connect_clicked(move |b| {
+            if let Some(s) = weak.upgrade() {
+                s.choose_folder(b);
+            }
+        });
+    }
+
+    fn sync_from_prefs(&self) {
+        let p = prefs::load().files;
+        self.syncing.set(true);
+        self.switch.set_active(p.share);
+        self.hidden.set_active(p.share_hidden);
+        self.delete.set_active(!p.share_read_only);
+        self.syncing.set(false);
+        self.folder.set_subtitle(&folder_text(&p));
+    }
+
+    fn toggled(&self, on: bool) {
+        if self.syncing.get() {
+            return;
+        }
+        self.service.toggled(on);
+    }
+
+    /// Persists *Include hidden files* and restarts a running share with it.
+    fn hidden_toggled(&self, on: bool) {
+        if self.syncing.get() {
+            return;
+        }
+        let mut prefs = prefs::load();
+        if prefs.files.share_hidden == on {
+            return;
+        }
+        prefs.files.share_hidden = on;
+        if let Err(e) = prefs::save(&prefs) {
+            eprintln!("smartconnect-gui: could not save the hidden-files setting: {e}");
+        }
+        self.service.restart_if_running();
+    }
+
+    /// Persists *Let the phone delete files* and restarts a running share with it.
+    fn delete_toggled(&self, on: bool) {
+        if self.syncing.get() {
+            return;
+        }
+        let mut prefs = prefs::load();
+        if prefs.files.share_read_only == !on {
+            return;
+        }
+        prefs.files.share_read_only = !on;
+        if let Err(e) = prefs::save(&prefs) {
+            eprintln!("smartconnect-gui: could not save the delete setting: {e}");
+        }
+        self.service.restart_if_running();
+    }
+
+    fn refresh(&self) {
+        let text = self.service.status_text();
+        self.status.set_subtitle(&text);
     }
 
     fn open_folder(&self, button: &gtk::Button) {
@@ -542,7 +616,7 @@ impl ShareSection {
     }
 
     /// Persists a new shared folder and restarts a running share on it.
-    fn save_dir(self: &Rc<Self>, dir: &str) {
+    fn save_dir(&self, dir: &str) {
         let mut prefs = prefs::load();
         if prefs.files.share_dir == dir {
             return;
@@ -552,10 +626,8 @@ impl ShareSection {
             eprintln!("smartconnect-gui: could not save the shared folder: {e}");
         }
         self.folder.set_subtitle(&folder_text(&prefs.files));
-        self.restart_if_running();
-        if let Some(f) = self.on_changed.borrow().as_ref() {
-            f();
-        }
+        self.service.restart_if_running();
+        self.service.notify();
     }
 
     fn toast(&self, message: &str) {
