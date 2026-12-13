@@ -180,20 +180,24 @@ impl Session {
 /// compositor has the data-control protocol (KDE, Hyprland, sway, niri, …), else (GNOME) through
 /// Xwayland, which GNOME keeps in step with the Wayland clipboard.
 pub struct LocalClipboard {
-    /// Last text that crossed the link in either direction; a watcher event with the same text
-    /// is our own `wl-copy` (or a clipboard manager re-owning it) and must not go back out.
-    last_synced: Mutex<Option<String>>,
+    /// Length + SHA-256 of the last text that crossed the link in either direction; avoids pinning
+    /// up to 4 MB of raw clipboard strings in RAM solely for the echo check.
+    last_synced: Mutex<Option<(usize, [u8; 32])>>,
     /// SHA-256 of the last image that crossed the link, for the same echo check on images.
     last_image: Mutex<Option<[u8; 32]>>,
     /// The image copied on Linux most recently, by `clipId`, until the phone pulls it.
     current_image: Mutex<Option<(i64, Arc<ClipImage>)>>,
     /// Our fex offers (served on the daemon's port by `crate::fex_host`).
-    fex: smartconnect_fex::server::Registry,
+    fex: Arc<smartconnect_fex::server::Registry>,
     /// Where the phone fetches our offers: the daemon's TLS port and its certificate's fingerprint
     /// (lowercase hex SHA-256), set once at startup.
     fex_endpoint: OnceLock<(u16, String)>,
     changes: broadcast::Sender<LocalClip>,
     next_id: AtomicI64,
+}
+
+fn text_tag(text: &str) -> (usize, [u8; 32]) {
+    (text.len(), digest(text.as_bytes()))
 }
 
 impl LocalClipboard {
@@ -205,9 +209,9 @@ impl LocalClipboard {
             last_synced: Mutex::new(None),
             last_image: Mutex::new(None),
             current_image: Mutex::new(None),
-            fex: smartconnect_fex::server::Registry::default(),
+            fex: Arc::new(smartconnect_fex::server::Registry::default()),
             fex_endpoint: OnceLock::new(),
-            changes: broadcast::channel(16).0,
+            changes: broadcast::channel(4).0,
             next_id: AtomicI64::new(seed),
         })
     }
@@ -243,6 +247,13 @@ impl LocalClipboard {
         };
         let file = smartconnect_fex::server::OutFile { name: image.name.clone(), mime_type: image.mime.clone(), data: image.data.clone() };
         let offer = self.fex.offer(&[file], "", "");
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let fex = self.fex.clone();
+            handle.spawn(async move {
+                tokio::time::sleep(smartconnect_fex::server::OFFER_TTL + std::time::Duration::from_secs(2)).await;
+                fex.prune_expired();
+            });
+        }
         info!(clip_id, bytes = image.data.len(), "clipboard: the phone pulled our image; offering it over fex");
         Some(json!({
             "ver": "1.0",
@@ -298,7 +309,7 @@ impl LocalClipboard {
     }
 
     fn set_from_phone(&self, text: &str) {
-        *self.last_synced.lock().unwrap() = Some(text.to_owned());
+        *self.last_synced.lock().unwrap() = Some(text_tag(text));
         let text = text.to_owned();
         tokio::spawn(async move {
             match wl_copy(&text).await {
@@ -310,13 +321,16 @@ impl LocalClipboard {
 
     /// Records a Linux copy and hands it to the sessions, unless it is the text we just synced.
     fn local_changed(&self, text: String) {
+        let tag = text_tag(&text);
         {
             let mut last = self.last_synced.lock().unwrap();
-            if last.as_deref() == Some(text.as_str()) {
+            if *last == Some(tag) {
                 return;
             }
-            *last = Some(text.clone());
+            *last = Some(tag);
         }
+        // Replacing selection with text makes any cached Linux clipboard image obsolete.
+        *self.current_image.lock().unwrap() = None;
         let clip = LocalClip { id: self.next_id.fetch_add(1, Ordering::Relaxed), text, image: None };
         info!(clip_id = clip.id, chars = clip.text.chars().count(), "clipboard: Linux → phone");
         let _ = self.changes.send(clip); // no session connected = nothing to do
@@ -554,11 +568,14 @@ mod wayland_dc {
             unsafe { libc::fcntl(raw, libc::F_SETFL, fl | libc::O_NONBLOCK) };
         }
         let mut out = Vec::new();
-        let mut chunk = [0u8; 64 * 1024];
+        let mut chunk = [0u8; 16 * 1024];
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             match file.read(&mut chunk) {
-                Ok(0) => return Some(out),
+                Ok(0) => {
+                    out.shrink_to_fit();
+                    return Some(out);
+                }
                 Ok(n) => {
                     if out.len() + n > max {
                         return None;
@@ -609,7 +626,7 @@ mod wayland_dc {
                         let _ = conn.flush();
                     }
                     let tx = self.tx.clone();
-                    std::thread::Builder::new().name("clip-wl-read".into()).spawn(move || {
+                    std::thread::Builder::new().name("clip-wl-read".into()).stack_size(128 * 1024).spawn(move || {
                         let Some(bytes) = read_pipe_bounded(rd, max) else { return };
                         let seen = if is_image {
                             Seen::Image { mime: mime.to_owned(), data: bytes }
@@ -1045,7 +1062,7 @@ mod tests {
     fn own_copies_are_not_echoed() {
         let local = LocalClipboard::new();
         let mut rx = local.subscribe();
-        *local.last_synced.lock().unwrap() = Some("from phone".into());
+        *local.last_synced.lock().unwrap() = Some(text_tag("from phone"));
         local.local_changed("from phone".into());
         assert!(rx.try_recv().is_err());
         local.local_changed("typed on linux".into());
