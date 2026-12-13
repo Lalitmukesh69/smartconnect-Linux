@@ -24,9 +24,8 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tracing::debug;
 
 use crate::localfs::{CategoryEntry, LocalFs};
@@ -42,6 +41,8 @@ const THUMB_NONE: u32 = 100;
 const MAX_ENTRIES: u32 = 5000;
 /// Largest RPC record we accept from the phone (its calls are small).
 const MAX_RECORD: usize = 1 << 20;
+/// Cap concurrent blocking thumbnail decodes so fast gallery scrolling stays bounded in RAM.
+static THUMB_SEM: Semaphore = Semaphore::const_new(2);
 
 /// Everything one connection needs besides the stream.
 #[derive(Clone)]
@@ -85,6 +86,8 @@ where
             if let Some(call) = parse_lenovo_call(&frag) {
                 let (s, tx) = (s.clone(), tx.clone());
                 tokio::spawn(async move {
+                    let is_thumb = matches!(call, LenovoCall::Thumbnail { .. });
+                    let _permit = if is_thumb { THUMB_SEM.acquire().await.ok() } else { None };
                     if let Ok(reply) = tokio::task::spawn_blocking(move || answer(call, &s)).await {
                         let _ = tx.send(reply).await;
                     }
@@ -233,6 +236,22 @@ fn answer(call: LenovoCall, s: &Session) -> Vec<u8> {
     }
 }
 
+/// Appends one JSON-encoded `CategoryEntry` into `buf` without allocating an intermediate `Value` DOM.
+fn push_entry_json(buf: &mut Vec<u8>, e: &CategoryEntry) {
+    use std::io::Write;
+    let _ = write!(buf, r#"{{"fileId":"{}","path":"#, e.id);
+    let _ = serde_json::to_writer(&mut *buf, &e.path);
+    buf.extend_from_slice(br#","parentPath":"#);
+    let _ = serde_json::to_writer(&mut *buf, &e.parent);
+    buf.extend_from_slice(br#","name":"#);
+    let _ = serde_json::to_writer(&mut *buf, &e.name);
+    let _ = write!(
+        buf,
+        r#","fileSize":{},"modifyDate":{},"createdDate":{},"type":{},"isLive":0,"iCloud":0}}"#,
+        e.size, e.modified, e.modified, e.kind
+    );
+}
+
 /// The accepted-reply header (xid, REPLY, MSG_ACCEPTED, AUTH_NONE verifier, SUCCESS).
 fn reply_header(xid: u32) -> Vec<u8> {
     let mut body = Vec::new();
@@ -274,37 +293,21 @@ fn handle_id(fh: &[u8], root_fh: &[u8]) -> Result<u64, nfs3_server::nfs3_types::
     Ok(u64::from_be_bytes(fh[8..16].try_into().expect("8 bytes")))
 }
 
-/// The JSON form of an entry (the phone parses entries as JSON when the server advertises
-/// capability 8, which our handshake does).
-fn entry_json(e: &CategoryEntry) -> String {
-    json!({
-        "fileId": e.id.to_string(),
-        "path": e.path,
-        "parentPath": e.parent,
-        "name": e.name,
-        "fileSize": e.size,
-        "modifyDate": e.modified,
-        "createdDate": e.modified,
-        "type": e.kind,
-        "isLive": 0,
-        "iCloud": 0,
-    })
-    .to_string()
-}
-
 /// A `READCATEGORYDIR` reply: `nfsstat3`, then on success `true` + a JSON string per entry and
-/// `false`.
+/// `false`. Reuses a single buffer for JSON serialization to avoid allocating thousands of `Value` maps.
 fn category_reply(xid: u32, result: Result<Vec<CategoryEntry>, nfs3_server::nfs3_types::nfs3::nfsstat3>) -> Vec<u8> {
     let mut body = reply_header(xid);
     let put = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_be_bytes());
     match result {
         Ok(entries) => {
             put(&mut body, 0); // NFS3_OK
+            let mut text = Vec::with_capacity(256);
             for e in &entries {
-                let text = entry_json(e);
+                text.clear();
+                push_entry_json(&mut text, e);
                 put(&mut body, 1);
                 put(&mut body, text.len() as u32);
-                body.extend_from_slice(text.as_bytes());
+                body.extend_from_slice(&text);
                 body.resize(body.len() + pad4(text.len()) - text.len(), 0);
             }
             put(&mut body, 0);

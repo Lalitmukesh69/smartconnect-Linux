@@ -25,7 +25,7 @@
 //! through this server — the client would have to re-`LOOKUP` the target through our root, which
 //! stays inside the share.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
@@ -86,25 +86,40 @@ impl std::fmt::Debug for PhoneHandle {
     }
 }
 
-/// Interning tables mapping between 64-bit ids and absolute paths under the share dir.
+/// Interning tables mapping between 64-bit ids and shared paths under the share dir.
+/// Sharing `Arc<Path>` avoids storing two duplicate `PathBuf` heap buffers per entry and avoids
+/// cloning full `PathBuf`s on every NFS RPC.
 struct Inner {
-    by_id: HashMap<u64, PathBuf>,
-    by_path: HashMap<PathBuf, u64>,
+    by_id: HashMap<u64, Arc<Path>>,
+    by_path: HashMap<Arc<Path>, u64>,
     next: u64,
 }
 
 impl Inner {
     fn intern(&mut self, path: PathBuf) -> u64 {
-        if let Some(&id) = self.by_path.get(&path) {
+        if let Some(&id) = self.by_path.get(path.as_path()) {
             return id;
         }
         let id = self.next;
         self.next += 1;
-        self.by_path.insert(path.clone(), id);
-        self.by_id.insert(id, path);
+        let shared: Arc<Path> = Arc::from(path);
+        self.by_path.insert(shared.clone(), id);
+        self.by_id.insert(id, shared);
         id
     }
 }
+
+#[derive(Default)]
+struct ThumbCache {
+    map: HashMap<ThumbKey, Arc<Vec<u8>>>,
+    order: VecDeque<ThumbKey>,
+}
+
+/// A thumbnail cache key: shared file path and its modification time.
+type ThumbKey = (Arc<Path>, u64);
+
+/// Max category tree walks retained concurrently in RAM.
+const WALK_CACHE_MAX_CATS: usize = 2;
 
 /// A read-only NFS filesystem backed by a local directory. Clones share the id tables (the router
 /// keeps one for the category listings while the NFS core owns another).
@@ -116,11 +131,8 @@ pub struct LocalFs {
     /// Recent tree-walk results per category (the phone pages through them with offset/limit).
     walks: Arc<Mutex<HashMap<u32, CachedWalk>>>,
     /// Thumbnails already made, by file and modification time (the phone re-asks while scrolling).
-    thumbs: Arc<Mutex<HashMap<ThumbKey, Arc<Vec<u8>>>>>,
+    thumbs: Arc<Mutex<ThumbCache>>,
 }
-
-/// A thumbnail cache key: the file and its modification time.
-type ThumbKey = (PathBuf, u64);
 
 /// A tree walk's result and when it was made.
 type CachedWalk = (Instant, Arc<Vec<CategoryEntry>>);
@@ -142,8 +154,9 @@ impl LocalFs {
         }
         let mut by_id = HashMap::new();
         let mut by_path = HashMap::new();
-        by_id.insert(ROOT_ID, root.clone());
-        by_path.insert(root.clone(), ROOT_ID);
+        let root_arc: Arc<Path> = Arc::from(root.as_path());
+        by_id.insert(ROOT_ID, root_arc.clone());
+        by_path.insert(root_arc, ROOT_ID);
         Ok(Self {
             root,
             inner: Arc::new(RwLock::new(Inner { by_id, by_path, next: ROOT_ID + 1 })),
@@ -164,7 +177,7 @@ impl LocalFs {
         self.show_hidden || !is_hidden(name)
     }
 
-    fn path_of(&self, id: u64) -> Result<PathBuf, nfsstat3> {
+    fn path_of(&self, id: u64) -> Result<Arc<Path>, nfsstat3> {
         self.inner.read().unwrap().by_id.get(&id).cloned().ok_or(nfsstat3::NFS3ERR_STALE)
     }
 
@@ -192,7 +205,7 @@ impl NfsReadFileSystem for LocalFs {
         }
         if name == b".." {
             // Clamp at the share root so `..` can never escape the export.
-            if dir == self.root {
+            if dir.as_ref() == self.root.as_path() {
                 return Ok(PhoneHandle::new(ROOT_ID));
             }
             let parent = dir.parent().unwrap_or(&self.root).to_path_buf();
@@ -439,13 +452,24 @@ impl LocalFs {
     }
 
     fn walk_cached(&self, cat: u32) -> Arc<Vec<CategoryEntry>> {
-        if let Some((at, list)) = self.walks.lock().unwrap().get(&cat)
-            && at.elapsed() < WALK_CACHE_FOR
         {
-            return list.clone();
+            let mut walks = self.walks.lock().unwrap();
+            walks.retain(|_, (at, _)| at.elapsed() < WALK_CACHE_FOR);
+            if let Some((_, list)) = walks.get(&cat) {
+                return list.clone();
+            }
         }
         let list = Arc::new(self.walk(cat));
-        self.walks.lock().unwrap().insert(cat, (Instant::now(), list.clone()));
+        let mut walks = self.walks.lock().unwrap();
+        walks.retain(|_, (at, _)| at.elapsed() < WALK_CACHE_FOR);
+        while walks.len() >= WALK_CACHE_MAX_CATS {
+            if let Some(oldest) = walks.iter().min_by_key(|(_, (at, _))| *at).map(|(&k, _)| k) {
+                walks.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        walks.insert(cat, (Instant::now(), list.clone()));
         list
     }
 
@@ -515,7 +539,8 @@ const THUMB_SIZE: u32 = 320;
 /// Images larger than this get no thumbnail (decoding them would stall the phone's grid).
 const THUMB_MAX_FILE: u64 = 64 * 1024 * 1024;
 /// Thumbnails kept in memory; the cache is simply cleared when full.
-const THUMB_CACHE_MAX: usize = 1000;
+/// Maximum number of thumbnails kept in memory (`THUMB_CACHE_MAX`), evicted FIFO/LRU.
+const THUMB_CACHE_MAX: usize = 256;
 /// A video thumbnail is one frame grabbed by `ffmpeg`; give up after this long.
 const VIDEO_THUMB_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -645,8 +670,8 @@ impl LocalFs {
         if !meta.is_file() {
             return None;
         }
-        let key = (file.clone(), mtime_secs(&meta));
-        if let Some(hit) = self.thumbs.lock().unwrap().get(&key) {
+        let key = (Arc::<Path>::from(file.as_path()), mtime_secs(&meta));
+        if let Some(hit) = self.thumbs.lock().unwrap().map.get(&key) {
             return Some(hit.clone());
         }
         let jpeg = match kind_of(&file.file_name()?.to_string_lossy()) {
@@ -656,10 +681,17 @@ impl LocalFs {
         };
         let jpeg = Arc::new(jpeg);
         let mut cache = self.thumbs.lock().unwrap();
-        if cache.len() >= THUMB_CACHE_MAX {
-            cache.clear();
+        if !cache.map.contains_key(&key) {
+            while cache.map.len() >= THUMB_CACHE_MAX {
+                let Some(old) = cache.order.pop_front() else {
+                    cache.map.clear();
+                    break;
+                };
+                cache.map.remove(&old);
+            }
+            cache.order.push_back(key.clone());
         }
-        cache.insert(key, jpeg.clone());
+        cache.map.insert(key, jpeg.clone());
         Some(jpeg)
     }
 }
