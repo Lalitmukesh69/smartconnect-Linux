@@ -62,8 +62,8 @@ async fn handle(daemon: Arc<Daemon>, stream: UnixStream) -> Result<()> {
                 wr.write_all(b"{\"ok\":true,\"message\":\"watching\"}\n").await?;
                 loop {
                     match frames.recv().await {
-                        Ok((svc, data)) if watched(&services, svc) => {
-                            let line = json!({ "service": svc, "data": data });
+                        Ok(f) if watched(&services, f.0) => {
+                            let line = json!({ "service": f.0, "data": &f.1 });
                             wr.write_all(format!("{line}\n").as_bytes()).await?;
                         }
                         Ok(_) | Err(RecvError::Lagged(_)) => {}
@@ -160,7 +160,7 @@ fn json_command(daemon: &Daemon, v: &serde_json::Value) -> String {
             }
             // A notification click sent by a desktop client: announce it like the daemon's own clicks.
             if let Some(ev) = crate::notifications::click_event(svc, data) {
-                let _ = daemon.from_phone.send((crate::proto::SERVICE_LOCAL_EVENTS, ev));
+                let _ = daemon.from_phone.send(std::sync::Arc::new((crate::proto::SERVICE_LOCAL_EVENTS, ev)));
             }
             let _ = daemon.to_phone.send((svc, data.clone()));
             json!({ "ok": true, "message": "sent" }).to_string()

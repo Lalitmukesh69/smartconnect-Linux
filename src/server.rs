@@ -87,8 +87,9 @@ pub struct Daemon {
     /// Messages for the phone from desktop-side features (notification clicks…).
     pub to_phone: broadcast::Sender<PhoneCommand>,
     /// Every frame from the phone as (serviceId, data), for desktop clients (`watch`), e.g. the
-    /// mirror viewer relaying WebRTC signalling.
-    pub from_phone: broadcast::Sender<PhoneCommand>,
+    /// mirror viewer relaying WebRTC signalling. Wrapped in `Arc` so subscribers don't deep-clone
+    /// large JSON trees (apps, SMS threads, notification images).
+    pub from_phone: broadcast::Sender<Arc<PhoneCommand>>,
     pub notifier: std::sync::OnceLock<Arc<Notifier>>,
     /// Per-service svc 25 `cap` flags set by helpers (e.g. cross control's in-use bit), merged over
     /// `proto::device_status_caps()` so the phone always gets the full tile map.
@@ -138,7 +139,7 @@ impl Daemon {
             status,
             kick: tokio::sync::Notify::new(),
             to_phone: broadcast::channel(32).0,
-            from_phone: broadcast::channel(256).0,
+            from_phone: broadcast::channel(48).0,
             notifier: std::sync::OnceLock::new(),
             cap_overrides: Mutex::default(),
         }
@@ -544,6 +545,12 @@ async fn handle(daemon: Arc<Daemon>, acceptor: TlsAcceptor, tcp: TcpStream, peer
     daemon.clear_phone_close();
     daemon.phone_said_bye.store(false, Ordering::SeqCst);
     let result = session_loop(&mut tx, &mut rx, &mut log, peer, &daemon, &stable_id).await;
+    // Return large per-session TLS/JSON arenas back to the OS once the session ends.
+    #[cfg(target_os = "linux")]
+    // SAFETY: safe glibc call that trims free heap pages in arenas.
+    unsafe {
+        libc::malloc_trim(0);
+    }
     if daemon.active_sessions.fetch_sub(1, Ordering::SeqCst) == 1 {
         let _ = daemon.connected_tx.send(false);
         daemon.invite_notify.notify_one();
@@ -599,7 +606,7 @@ where
                             }
                             if let Some(d) = msg.data.as_ref() {
                                 if daemon.from_phone.receiver_count() > 0 {
-                                    let _ = daemon.from_phone.send((msg.service_id, d.clone()));
+                                    let _ = daemon.from_phone.send(Arc::new((msg.service_id, d.clone())));
                                 }
                                 daemon.status.apply(msg.service_id, d);
                                 if msg.service_id == crate::app_icons::SERVICE_APP_LIST {
