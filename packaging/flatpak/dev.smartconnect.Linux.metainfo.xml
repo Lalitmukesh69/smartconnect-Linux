@@ -59,6 +59,15 @@
     <binary>smartconnectd</binary>
   </provides>
   <releases>
+    <release version="0.4.0" date="2026-12-13">
+      <description>
+        <p>
+          Smart Connect for Linux v0.4.0 adds Cast to TV (Miracast via GNOME Network Displays) with Wi-Fi P2P
+          link-safety checks, workspace-wide RAM optimizations and window hide-to-tray memory teardown,
+          notification tmpfs icon leak and FUSE inode eviction fixes, and System default theme following.
+        </p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-06">
       <description>
         <p>

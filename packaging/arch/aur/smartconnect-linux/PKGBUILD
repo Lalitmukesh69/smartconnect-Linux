@@ -6,7 +6,7 @@
 #   makepkg --printsrcinfo > .SRCINFO
 
 pkgname=smartconnect-linux
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc='Unofficial Linux peer for the Motorola Smart Connect phone app'
 url='https://github.com/Lalitmukesh69/smartconnect-Linux'
@@ -32,7 +32,7 @@ install=smartconnect-linux.install
 # makepkg's default lto option compiles ring's C code as GCC LTO bitcode, which the Rust link
 # cannot resolve (undefined ring_core_* symbols in smartconnect-fex and smartconnect-files).
 options=('!lto')
-# Update sha256sums via updpkgsums (and regenerate .SRCINFO) once the v0.3.0 tag is pushed on GitHub.
+# Update sha256sums via updpkgsums (and regenerate .SRCINFO) once the v0.4.0 tag is pushed on GitHub.
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
