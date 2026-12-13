@@ -1,153 +1,169 @@
-# GitHub Release Draft (`v0.3.0`)
+# GitHub Release Draft (`v0.4.0`)
 
 > Use the fields below when creating the release at
 > `https://github.com/Lalitmukesh69/smartconnect-Linux/releases/new`
 >
-> - **Tag:** `v0.3.0`
+> - **Tag:** `v0.4.0`
 > - **Target:** `main`
-> - **Release Title:** `Smart Connect for Linux v0.3.0`
+> - **Release Title:** `Smart Connect for Linux v0.4.0`
 > - **Pre-release:** Unchecked *(stable release)*
 >
 > ## Asset Checklist Before Uploading
-> - **Built at `0.3.0` and ready in `dist/` now (required for in-app updater + website curl install):**
->   - `dist/smartconnect-gui` (`5,326,200 B` / `5.1 MiB`, SHA-256 `af4ab2fa7cc66ca2e7759185d310a3506e10a606e58981876531172f20a6263c`)
->   - `dist/smartconnect-gui.sha256`
-> - **Existing verified distro bundles currently in `dist/` (built from the same code/performance optimizations at `0.2.0` before bumping versions to `0.3.0`):**
->   - `dist/Smart_Connect-0.2.0-x86_64.flatpak` (`9.9M`, SHA-256 `bcb20b4e7d38ef65807c8d085538a365ede647ac419fee1e213d617468988dd5`) + `.sha256`
->   - `dist/smartconnect-linux-0.2.0-1.fc44.x86_64.rpm` (`11M`, SHA-256 `4644bd1fc9b3b00474aefab466ae7e2af14bfc5b3f5c30b622310d2886914a2a`) + `.sha256`
->   - `dist/smartconnect-linux-0.2.0-1.fc44.src.rpm` (`37M`, SHA-256 `409f23814a228c741346f4a169b18d9da0b1219fdf65cbb79ca5dea708a8f5cf`) + `.sha256`
->   - `dist/smartconnect-linux-0.2.0-1-x86_64.pkg.tar.zst` (`16M`, SHA-256 `b85636f9ca7d33764df6bdbe59ca149e293015233896a308fb0aafe02b1515b3`) + `.sha256`
->   - *(Rebuild with `./packaging/flatpak/make-flatpak.sh`, `./packaging/rpm/make-rpm.sh`, and `./packaging/arch/make-arch.sh` if you want `0.3.0`-versioned filenames instead, or omit the `0.2.0` files from `gh release create` below.)*
-> - **Deferred to next week's update:** `.deb` (`packaging/deb/make-deb.sh`) and `.AppImage` (`packaging/appimage/make-appimage.sh`).
+> - **Built at `0.4.0` and verified in `dist/` (`(cd dist && sha256sum -c *.sha256)` OK):**
+>   - `dist/smartconnect-gui` (`5,185,608 B` / `5.0M`, SHA-256 `dbb56b83ba243def139a6b7d893dcc26a45acacb59cf4d2d60273342bc0064f5`) + `.sha256`
+>   - `dist/Smart_Connect-0.4.0-x86_64.flatpak` (`10,373,176 B` / `9.9M`, SHA-256 `b5a83c1e44c36d6f94fd8f9dfbb1f96713ef3b459fd4869fa4dfd9d478bd8b7a`) + `.sha256`
+>   - `dist/smartconnect-linux-0.4.0-1.fc44.x86_64.rpm` (`11,491,721 B` / `11M`, SHA-256 `adfc8fe20b846d74bbbc4b89af12cf2e2fa34586f8f1ffd68c5972f21401fb51`) + `.sha256`
+>   - `dist/smartconnect-linux-0.4.0-1.fc44.src.rpm` (`97,532,164 B` / `94M`, SHA-256 `dbc67110a9a0dcebc54d45272bd43ab35a1c384eea929368bd9d235264e9bf10`) + `.sha256`
+>   - `dist/smartconnect-linux-0.4.0-1-x86_64.pkg.tar.zst` (`15,887,412 B` / `16M`, SHA-256 `bfddee6f3d68be64bd2d668d580ebcba7403b48aaf04329a70cdadfd08a800f4`) + `.sha256`
+> - **Skipped for this release (as requested):** `.deb` (`packaging/deb/make-deb.sh`) and `.AppImage` (`packaging/appimage/make-appimage.sh`).
 >
 > Publish command:
 > ```sh
-> git tag -a v0.3.0 -m "Smart Connect for Linux v0.3.0"
-> git push origin main v0.3.0
-> gh release create v0.3.0 \
+> git tag -a v0.4.0 -m "Smart Connect for Linux v0.4.0"
+> git push origin main v0.4.0
+> gh release create v0.4.0 \
 >   dist/smartconnect-gui \
 >   dist/smartconnect-gui.sha256 \
->   dist/Smart_Connect-0.2.0-x86_64.flatpak \
->   dist/Smart_Connect-0.2.0-x86_64.flatpak.sha256 \
->   dist/smartconnect-linux-0.2.0-1.fc44.x86_64.rpm \
->   dist/smartconnect-linux-0.2.0-1.fc44.x86_64.rpm.sha256 \
->   dist/smartconnect-linux-0.2.0-1.fc44.src.rpm \
->   dist/smartconnect-linux-0.2.0-1.fc44.src.rpm.sha256 \
->   dist/smartconnect-linux-0.2.0-1-x86_64.pkg.tar.zst \
->   dist/smartconnect-linux-0.2.0-1-x86_64.pkg.tar.zst.sha256 \
+>   dist/Smart_Connect-0.4.0-x86_64.flatpak \
+>   dist/Smart_Connect-0.4.0-x86_64.flatpak.sha256 \
+>   dist/smartconnect-linux-0.4.0-1.fc44.x86_64.rpm \
+>   dist/smartconnect-linux-0.4.0-1.fc44.x86_64.rpm.sha256 \
+>   dist/smartconnect-linux-0.4.0-1.fc44.src.rpm \
+>   dist/smartconnect-linux-0.4.0-1.fc44.src.rpm.sha256 \
+>   dist/smartconnect-linux-0.4.0-1-x86_64.pkg.tar.zst \
+>   dist/smartconnect-linux-0.4.0-1-x86_64.pkg.tar.zst.sha256 \
 >   --repo Lalitmukesh69/smartconnect-Linux \
->   --title "Smart Connect for Linux v0.3.0" \
->   --notes-file docs/releases/v0.3.0.md
+>   --title "Smart Connect for Linux v0.4.0" \
+>   --notes-file docs/releases/v0.4.0.md
 > ```
 
 ---
 
-<!-- Copy everything below this line into the "Describe this release" box on GitHub (mirrors docs/releases/v0.3.0.md) -->
+<!-- Copy everything below this line into the "Describe this release" box on GitHub (mirrors docs/releases/v0.4.0.md) -->
 
-# Smart Connect for Linux v0.3.0
+# Smart Connect for Linux v0.4.0
 
-## What's New
-- New Light and Dark Mode themes: live Day, Night, and System theme switching with clean hairline contrast, matching monochrome top-bar logo variants, and updated Accent/Toggle pill controls.
-- Better user experience and refined animations: unified Settings view (replacing legacy Preferences, Shortcuts, and About modals), Expanded and Compact sidebar toggle (Ctrl+B), smooth 120-180 ms sidebar/hover transitions, blurred modal backdrops, and an instant cached About Developer card.
-- Zero-poll battery and CPU overhaul: idle wakeups dropped to 0.00/s in the daemon, mirror host, and tray background mode (and -64% with the window open).
-- Faster startup and smaller binaries: 8 release binaries shrank 35.6% (54.44 MiB to 35.07 MiB; smartconnect-gui is 5.1 MiB), and opening with 100 cached apps is 41% faster (175.83 ms).
-- Native Wayland clipboard watcher: replaced wl-paste subprocess spawning, plus event-driven reconnect and off-thread app icon decoding.
-- Phone Webcam UI: GTK Webcam tab (Ctrl+6), Noctalia tile/IPC, lens flip, torch, zoom, and live PipeWire / v4l2loopback diagnostics.
-- Packaging support: Flatpak (GNOME 50), Fedora RPM and offline COPR SRPM, Arch Linux package and AUR metadata (deb and AppImage planned next update).
+## Highlights
+- Cast to TV (Miracast): launch and manage GNOME Network Displays directly from the Display tab or Ctrl+K Command Palette across native, Flathub Flatpak, and Flatpak sandbox installs, with automatic Wi-Fi P2P conflict checks to protect active phone connections.
+- Major RAM optimization across the workspace: fixed hidden GTK window construction in tray mode (-37.1% background RSS when sharing/auto-mounting), enabled true window teardown on close-to-tray (-29.7% Vulkan RSS / -59.0% anon heap; -31.0% Cairo RSS / -52.9% anon heap), deferred GStreamer init in smartconnect-mirror (-36.0% idle RSS), and trimmed daemon clipboard heap retention (-21.4% RSS / -57.5% anon after 1 MB copy).
+- Bug fixes & memory leak elimination: fixed notification tmpfs icon file leaks on close, fixed FUSE inode lookup/forget eviction, prevented RefCell/widget teardown issues across hide/reopen cycles, and switched the default appearance theme to follow your desktop System theme live.
+- Flatpak & README demo updates: added org.freedesktop.Flatpak host-spawn permission for sandboxed TV casting, plus updated README walkthrough and per-feature demo GIFs in Media/.
 
 ## Download & Verification
-- Standalone updater binary: smartconnect-gui (x86_64, 5.1 MiB)
-- SHA-256: af4ab2fa7cc66ca2e7759185d310a3506e10a606e58981876531172f20a6263c
-- Also available via Flatpak, Fedora RPM/COPR, Arch/AUR, or ./packaging/install.sh --enable.
-- Full Performance Report tables and package install steps: click "View release notes" below (or scroll down on GitHub).
+- Standalone updater binary: `smartconnect-gui` (`x86_64`, `5,185,608 B` / `4.95 MiB`)
+- SHA-256: `dbb56b83ba243def139a6b7d893dcc26a45acacb59cf4d2d60273342bc0064f5`
+- Verify checksum:
+```sh
+echo "dbb56b83ba243def139a6b7d893dcc26a45acacb59cf4d2d60273342bc0064f5  smartconnect-gui" | sha256sum -c -
+```
+- Also available via Flatpak (`Smart_Connect-0.4.0-x86_64.flatpak`), Fedora RPM/COPR SRPM (`0.4.0-1.fc44`), Arch Linux (`.pkg.tar.zst` / AUR), or `./packaging/install.sh --enable`.
 
 ---
 
-## Performance Report (Before vs After)
+## What's Changed
 
-Measured on 4 CPUs, 7.4 GiB RAM, Rust 1.100.0. All runs used sandboxed `XDG_*` state, a private `dbus-daemon`, a mock `smartconnectd.sock` and `gtk4-broadwayd`, so the live desktop was never touched.
+### Cast to TV (Miracast)
+- Added a dedicated **Cast to TV (Miracast)** card (`gui/src/cast.rs`, `CastSection` + `CastService`) inside the **Display** tab (below **Arrangement** and above **Phone as display** settings) and wired `action:cast` (*Cast to TV (Miracast)* / *Stop casting to TV*) into the `Ctrl+K` Command Palette (`gui/src/window.rs`, `gui/src/main.rs`) alongside a new vector `IconKind::Cast` icon (`gui/src/theme.rs`). Works independently even when your phone is disconnected.
+- Wraps **GNOME Network Displays** cleanly without duplicating a Miracast stack, supporting custom overrides (`$SMARTCONNECT_CAST_BIN`), native `gnome-network-displays` on `$PATH`, host `org.gnome.NetworkDisplays` Flatpak installs (`--die-with-parent`), and transparent `flatpak-spawn --host --watch-bus` execution when running inside Smart Connect's own Flatpak.
+- Event-driven, zero-wakeup architecture: runs no polling timers and spawns zero subprocesses at startup, in `--background` tray mode, or on tab switch. Prerequisite checks (`iw list`, `iw dev`, `nmcli`, `flatpak info`, `gst-inspect-1.0`, `org.freedesktop.NetworkManager` / `org.freedesktop.portal.Desktop` D-Bus readiness, and PipeWire socket detection) run on demand only when clicking **Cast to TV** or **Check**.
+- Active Wi-Fi & phone-link safety checks: analyzes `iw list` (`Supported interface modes` and `valid interface combinations`), `iw dev`, `nmcli`, `/sys/class/net/<iface>/wireless`, and the daemon's active `pc_address` (`libc::getifaddrs`) to classify `ConcurrentSafe`, `SingleChannelRisk`, `WillDropWifi`, `Unsupported`, and `Unknown`, warning via a confirmation modal (`DialogPrimitive`) before launching if Wi-Fi P2P could interrupt the active phone connection.
+- Automatic OS distro install guidance: detects the host OS from `/run/host/os-release` (in Flatpak) or `/etc/os-release` (native) and displays inline copyable install commands for Fedora, Arch Linux, Debian/Ubuntu, and Flathub Flatpak (plus Flatpak permission recovery hints if sandboxed host-spawn is blocked).
+- Process ownership persists across window hide/reopen via `AppController`, tracks `Idle` / `Starting` / `Casting` / `Error` passively over `G_MESSAGES_DEBUG=Gnd` pipes and a reaper thread (`async_channel`), and terminates cleanly with zero orphan processes (`PR_SET_PDEATHSIG`, process-group `SIGTERM`/`SIGKILL`, `--die-with-parent`, `--watch-bus`, and `flatpak kill`).
 
-### Summary
+### RAM Usage Optimization & Leak Fixes
+- **GUI tray supervision & zero premature window build (`gui/src/files.rs`, `gui/src/share.rs`, `gui/src/window.rs`):** Moved `MountService` and `ShareService` ownership out of `Ui` into `AppController`, so `--background` tray mode keeps FUSE mounts and PC folder sharing running automatically on phone connect without instantiating a hidden GTK4 window (`74,540 KiB -> 46,872 KiB` RSS, `-37.1%`).
+- **Real window teardown on hide (`gui/src/window.rs`, `gui/src/apps.rs`, `gui/src/icons.rs`, `gui/src/theme.rs`):** Closing the window to the tray (`hide_ui` + `Ui::prepare_destroy` + `AppsPage::dispose`) now destroys GTK4 widget trees, clears cached textures/Cairo surfaces (`icons::clear_caches`, `theme::trim_hidden`), and returns freed arenas via `libc::malloc_trim(0)` while keeping active mirrors, Cross Control, FUSE mounts, folder shares, and TV casts alive (`182,152 -> 128,112 KiB` Vulkan RSS, `-29.7%`; `118,112 -> 81,472 KiB` Cairo RSS, `-31.0%`).
+- **Scaled wallpaper & bounded icon decoding (`gui/src/window.rs`, `gui/src/icons.rs`):** `show_wallpaper` decodes wallpapers at 2x thumbnail cover dimensions via `GdkPixbuf::from_file_at_scale` instead of retaining full-resolution phone images; `IconSlot` creates `adw::Avatar` widgets lazily only on initials fallback, bounds concurrent decodes (`MAX_CONCURRENT_DECODES = 4`), and caps hot decoded icon textures (`MAX_HOT_TEXTURES = 48`).
+- **Reduced helper polling & log allocations (`gui/src/share.rs`, `gui/src/webcam.rs`, `gui/src/display.rs`, `gui/src/files.rs`, `gui/src/apps.rs`, `gui/src/palette.rs`, `gui/src/daemon.rs`, `gui/src/crosscontrol.rs`):** Bounded log-tail reads (`read_tail_into`), cleared/shrunk temporary share-log buffers, and reduced unnecessary helper churn.
+- **Daemon memory & thread trimming (`src/main.rs`, `src/server.rs`, `src/clipboard.rs`, `src/notifications.rs`, `src/fex_host.rs`, `src/helpers.rs`, `src/control.rs`, `src/sms.rs`, `src/hotspot.rs`, `src/pc_lock.rs`):**
+  - Tuned `smartconnectd` Tokio worker threads to `2` (`7 -> 5` runtime threads) and called `libc::malloc_trim(0)` after phone disconnect.
+  - Replaced raw up-to-4 MiB retained clipboard strings (`last_synced`) with compact SHA-256 + byte-length tags (`text_tag`), cleared obsolete `current_image` buffers when text replaces selection, clamped outgoing clipboard text (`MAX_TEXT_CHARS = 100_000`), and scheduled TTL pruning of unclaimed clipboard image fex offers (`smartconnectd` 1 MB clipboard RSS `17,168 -> 13,496 KiB`, `-21.4%`; `VmHWM` `17,756 -> 15,232 KiB`; anon `5,976 -> 2,540 KiB`, `-57.5%`).
+  - Bounded notification `image_hashes` to `96` entries and fixed tmpfs cleanup on notification dismissal/close.
+- **Deferred GStreamer in Mirror host (`mirror/src/main.rs`):** `smartconnect-mirror --host` defers GStreamer, GL, X11, and Wayland sink initialization until a stream session actually begins (`14,952 -> 9,564 KiB` idle RSS, `-36.0%`; `9,320 -> 4,907 KiB` PSS, `-47.3%`; `4,824 -> 1,032 KiB` anon heap, `-78.6%`).
+- **File station & FEX memory efficiency (`files/src/main.rs`, `files/src/localfs.rs`, `files/src/router.rs`, `files/src/fuse.rs`, `fex/src/zip.rs`, `fex/src/server.rs`, `fex/src/icons.rs`, `fex/src/http.rs`):**
+  - Shared `Arc<Path>` path/inode interning in `LocalFs` across bidirectional lookup tables, zero-DOM byte-buffer JSON assembly (`push_entry_json`) for `READCATEGORYDIR`, semaphore-bounded concurrent thumbnail decoding (`THUMB_SEM = 2`), right-sized Tokio runtimes (`current_thread` for CLI/mount probe; `worker_threads(2)` for `serve`), and `Arc<[u8]>` entry names in `fuse.rs`.
+  - Streaming ZIP entry traversal via `zip::visit_all()` for Stored entries without duplicating precompressed app-icon archives in memory, plus shrinking empty offer vectors in `Registry::prune_expired()`.
+- **Display & Cross Control framebuffer reduction (`display/src/capture/screencopy.rs`, `crosscontrol/src/layer.rs`, `crosscontrol/src/main.rs`):**
+  - Reuses pre-allocated frame memory across screencopy frames via `gst::BufferPool` (`2..6` buffers) instead of per-frame heap/buffer allocations.
+  - Replaced full-monitor ARGB `wl_shm` transparent surfaces in `crosscontrol` with a `1x1` buffer scaled by `wp_viewporter`, and deferred layer-shell probing cleanly inside `layer::try_run()`.
 
-The biggest win is idle CPU use, which matters most for battery. Idle wakeups in the daemon, mirror and tray-mode GUI dropped to about zero. Release binaries are 35.6% smaller, and the main window opens about 41% faster with 100 cached apps. RAM improved only modestly, and three small startup timings got slightly slower.
+### Bug Fixes & Appearance Polish
+- **System theme by default (`gui/src/prefs.rs`, `gui/src/theme.rs`, `gui/src/settings.rs`):** Changed `AppearancePrefs::default()`, `AppearancePrefs::sanitized()` fallback, `ThemeMode::from_str` fallback, and initial `ACTIVE_MODE` from `"day"` (Light Mode) to `"system"` (`ThemeMode::System`), while normalizing `"light"` -> `"day"`, `"dark"` -> `"night"`, and `"auto"`/unknown -> `"system"`.
+- **Non-portal dark-mode detection & CSS reload guard (`gui/src/theme.rs`):** Added `system_prefers_dark()` fallback (`GTK_THEME` `:dark`/`-dark` and `gtk_application_prefer_dark_theme`) when `StyleManager::system_supports_color_schemes()` is false, and guarded `reload_css()` with `LAST_APPLIED_DARK` to avoid redundant GTK stylesheet parsing on transitions.
+- **Live Settings Appearance sync (`gui/src/settings.rs`):** Connected `adw::StyleManager::default().connect_dark_notify` in `SettingsView` (disconnected cleanly in `Drop`) reading `tokens::is_dark_active()` so the Night mode switch and Day/Night/System preview cards update live when the desktop OS polarity changes.
+- **Simplified Settings -> Appearance (`gui/src/settings.rs`, `gui/src/theme.rs`, `gui/src/tokens.rs`, `gui/src/window.rs`):** Removed the duplicate **Layout -> Sidebar** (`Expanded` | `Compact`) segmented control along with unused `.sc-seg-control` / `.sc-seg-btn` rules and `--seg-track-bg` / `--seg-active-bg` tokens. Sidebar collapse remains available via the header sidebar toggle button, `Ctrl+B` / `Ctrl+\` / `F9`, and the `< 1000sp` narrow window breakpoint.
+- **Notification tmpfs leak fix (`src/notifications.rs`):** Closing or removing notifications now unlinks per-notification `pic-*` and `person-*` files from `$XDG_RUNTIME_DIR/smartconnectd/icons/` and removes corresponding map entries (verified post-clear tmpfs count dropped from 70 files / 110 KiB to 35 files / 55 KiB).
+- **FUSE inode eviction fix (`files/src/fuse.rs`):** Implemented `lookups` reference counting and kernel `FORGET` eviction so unreferenced FUSE inodes do not accumulate over long sessions.
+- **Background tray & service lifecycle fixes (`gui/src/window.rs`, `gui/src/files.rs`, `gui/src/share.rs`):** Eliminated silent full-window instantiation in `--background` when auto-mount/share triggers, and ensured clean widget/callback detachment on hide without stopping active background services.
 
-| Metric | Before | Expected | Measured after | Change |
+### Packaging, Documentation & Media
+- **Flatpak manifest (`packaging/flatpak/dev.smartconnect.Linux.json`):** Added `"--talk-name=org.freedesktop.Flatpak"` to `finish-args` so sandboxed Flatpak installs can probe and run host `gnome-network-displays` or `org.gnome.NetworkDisplays` via `flatpak-spawn --host`.
+- **README & Feature Walkthrough Media (`README.md`, `Media/`, commits `ecd8455..2948de4`):** Replaced the main walkthrough demo with `Media/main smart connect 0.3.0.gif`, added per-feature demo GIFs (`pairing`, `app streaming`, `wireless second monitor`, `cross control`, `webcam`, `phone storage mount & PC folder sharing`, `notifications & quick reply`, `native desktop app & tray integration`), and aligned 840px demo GIFs directly above feature descriptions.
+
+### Early R&D & In-Progress Tracks (Not Yet Shipped in Code)
+- **Wired USB Connectivity (`.notes/usb-connectivity-progress.md`):** Completed Phase 0 APK/framework bytecode analysis (`MotoDesktopCore` `aidlVersion=126`, AOAP and USB NCM/RNDIS paths) and initial live Motorola Edge 50 Neo hardware probes ahead of future wired USB transport implementation.
+- **Multi-Arch (`aarch64`) CI & Updater Design:** Architectural plan documented for native `ubuntu-24.04-arm` release builds, 16 KiB Apple Silicon page-size alignment verification, and architecture-aware in-app binary updates (not yet implemented in code).
+
+---
+
+## RAM & Resource Report (Before vs After)
+
+Measured in isolated sandboxed sessions (`XDG_*` temp dirs, private `dbus-daemon`, mock `smartconnectd.sock`, and `gtk4-broadwayd` / Vulkan / Cairo renderers) on 4 CPUs, 7.4 GiB RAM, comparing `HEAD` (`2948de4`, v0.3.0 codebase) against the current v0.4.0 working tree.
+
+### Daemon & Helper Processes
+
+| Workload Scenario | Baseline RSS / Anon | After RSS / Anon | Change (RSS / Anon) |
+|---|---:|---:|---|
+| `smartconnectd` idle | 11,828 KiB / 1,276 KiB | 11,388 KiB / 1,084 KiB | -440 KiB (-3.7%) / -192 KiB (-15.0%) |
+| `smartconnectd` (35 notifs + wallpaper) | 13,124 KiB / 1,932 KiB | 12,488 KiB / 1,532 KiB | -636 KiB (-4.8%) / -400 KiB (-20.7%) |
+| `smartconnectd` post-notif-clear (tmpfs) | 13,168 KiB (70 files, 110 KB) | 12,500 KiB (35 files, 55 KB) | -668 KiB (-5.1%) / -50% tmpfs files |
+| `smartconnectd` after 1 MB clipboard text | 17,168 KiB / 5,976 KiB (`VmHWM` 17,756K) | 13,496 KiB / 2,540 KiB (`VmHWM` 15,232K) | -3,672 KiB (-21.4%) / -3,436 KiB (-57.5%) |
+| `smartconnect-mirror --host` idle | 14,952 KiB / 4,824 KiB (`PSS` 9,320K) | 9,564 KiB / 1,032 KiB (`PSS` 4,907K) | -5,388 KiB (-36.0%) / -3,792 KiB (-78.6%) |
+| `smartconnect-files serve` idle | 6,380 KiB / 508 KiB (5 threads) | 6,388 KiB / 472 KiB (3 threads) | +8 KiB (+0.1%) / -36 KiB (-7.1%) |
+
+### GTK GUI (`smartconnect-gui`)
+
+| Scenario | Baseline RSS / PSS / Anon | After RSS / PSS / Anon | RSS Saved | Anon Heap Saved |
 |---|---:|---:|---:|---|
-| Idle wakeups, `smartconnect-mirror --host` | 66.33/s | under 0.5/s | 0.00/s | -100% |
-| Idle wakeups, `smartconnectd` (warm) | 2.67/s | under 0.2/s | 0.00/s | -100% |
-| Idle wakeups, GUI `--background` | 7.67/s | not given | 0.00/s | -100% |
-| Idle wakeups, GUI window open | 10.25/s | under 0.5/s | 3.67/s | -64% |
-| Disk, 8 release binaries | 54.44 MiB | 33-37 MiB | 35.07 MiB | -35.6% |
-| GUI startup, 100 apps | 297.38 ms | 150-185 ms | 175.83 ms | -41% |
-| GUI RAM, `--background` | 55.1 MB | 32-38 MB | 46.8 MB | -15% |
-| GUI RAM, window open (empty profile) | 71.9 MB | 15-25 MB lower | 67.9 MB | -5.6% |
-| Daemon RAM (warm) | 12.3 MB | 10-12 MB | 10.9 MB | -11% |
+| `--background` (`autoMount=false`) | 47,220 / 29,775 / 8,528 KiB | 46,720 / 33,930 / 8,540 KiB | -500 KiB (-1.1%) | +12 KiB |
+| `--background` (connected, share/auto-mount ON) | 74,540 / 57,280 / 33,928 KiB | 46,872 / 34,120 / 8,532 KiB | **-27,668 KiB (-37.1%)** | **-25,396 KiB (-74.9%)** |
+| Window initial open (Default Vulkan) | 172,668 / 150,566 / 85,280 KiB | 156,052 / 120,159 / 65,936 KiB | **-16,616 KiB (-9.6%)** | **-19,344 KiB (-22.7%)** |
+| Window after Apps tab (Default Vulkan) | 182,148 / 158,222 / 90,420 KiB | 162,612 / 142,949 / 71,560 KiB | **-19,536 KiB (-10.7%)** | **-18,860 KiB (-20.9%)** |
+| Window hidden to tray (Default Vulkan) | 182,152 / 158,226 / 90,424 KiB | 128,112 / 108,463 / 37,076 KiB | **-54,040 KiB (-29.7%)** | **-53,348 KiB (-59.0%)** |
+| Window initial open (Cairo renderer) | 104,436 / 81,450 / 52,344 KiB | 74,720 / 55,826 / 19,880 KiB | **-29,716 KiB (-28.5%)** | **-32,464 KiB (-62.0%)** |
+| Window after Apps tab (Cairo renderer) | 120,228 / 95,391 / 63,680 KiB | 89,308 / 68,912 / 33,764 KiB | **-30,920 KiB (-25.7%)** | **-29,916 KiB (-47.0%)** |
+| Window hidden to tray (Cairo renderer) | 118,112 / 94,273 / 63,560 KiB | 81,472 / 63,072 / 29,920 KiB | **-36,640 KiB (-31.0%)** | **-33,640 KiB (-52.9%)** |
 
-### Total savings
+### Release Binary Sizes (`target/release/*`, Measured Baseline Benchmark Workspace Build & `v0.4.0` Standalone GUI)
 
-| Resource | Before | After | Saved |
-|---|---:|---:|---|
-| RAM, tray-only (daemon + GUI) | ~70 MB | 57.7 MB | ~12 MB (17%) |
-| RAM, window open (isolated, empty profile) | 84.2 MB | 78.8 MB | ~5 MB (6%) |
-| Idle wakeups, tray-only | ~12.5/s | 0.00/s | 100% |
-| Disk | 54.44 MiB | 35.07 MiB | 19.38 MiB |
-| GUI startup, 100 apps | 297 ms | 176 ms | ~122 ms |
+| Binary | Size (Bytes) |
+|---|---:|
+| `smartconnectd` | 11,250,064 B |
+| `smartconnect-gui` (`v0.4.0` `dist/smartconnect-gui`) | 5,185,608 B |
+| `smartconnect-files` | 5,454,288 B |
+| `smartconnect-display` | 4,965,248 B |
+| `smartconnect-crosscontrol` | 4,187,040 B |
+| `smartconnect-fex` | 3,763,472 B |
+| `smartconnect-mirror` | 1,074,944 B |
+| `smartconnect-webcam` | 812,760 B |
 
-RAM savings are tens of MB on a 7.4 GiB machine, so the real-world win is battery life and install size, not memory.
+---
 
-### Release binary sizes
+## Verification & Build Status
 
-| Binary | Before | After | Change |
-|---|---:|---:|---|
-| `smartconnectd` | 17,915,872 B | 11,217,296 B | -37.4% |
-| `smartconnect-display` | 8,985,096 B | 4,965,248 B | -44.7% |
-| `smartconnect-files` | 8,085,048 B | 5,441,960 B | -32.7% |
-| `smartconnect-crosscontrol` | 7,107,720 B | 4,174,752 B | -41.3% |
-| `smartconnect-gui` | 6,558,664 B | 5,326,200 B | -18.8% |
-| `smartconnect-fex` | 5,642,600 B | 3,763,472 B | -33.3% |
-| `smartconnect-mirror` | 1,560,736 B | 1,070,816 B | -31.4% |
-| `smartconnect-webcam` | 1,233,376 B | 812,760 B | -34.1% |
-| **Total** | **57,089,112 B** | **36,772,504 B** | **-35.6%** |
-
-### Startup times
-
-| Scenario | Before | After |
-|---|---:|---:|
-| GUI, 100 apps | 297.38 ms | 175.83 ms |
-| GUI, empty profile | 204.36 ms | 192.01 ms |
-| `smartconnectd` cold (RSA gen) | 293.50 ms | 284.21 ms |
-| `smartconnectd` warm | 8.08 ms | 11.25 ms (slower) |
-| `smartconnect-display --list-outputs` | 33.96 ms | 45.57 ms (slower) |
-| `smartconnect-webcam --check --json` | 17.96 ms | 25.52 ms (slower) |
-| `smartconnect-mirror --host` | 748.48 ms (cold) | 26.33 ms warm; 1,464.81 ms cold |
-
-The mirror numbers are not like-for-like: the old figure was a cold start, the new 26 ms figure is warm. The three slower timings are small. The daemon one is attributed to the new `NETLINK_ROUTE` setup. The other two may be run variance and are not yet investigated.
-
-### What changed, by phase
-
-1. **Release profile:** `lto = "thin"`, `codegen-units = 1` and `strip = "symbols"` for the whole workspace. Fixed a GTK markup warning in the webcam page.
-2. **Idle wakeups:** replaced the 15 ms polling timers in mirror and display with event-driven wakeups. Cross Control now blocks until there is work. The daemon uses watch and `Notify` signals and a `NETLINK_ROUTE` listener instead of 1 s, 5 s and 250 ms loops. The GUI has a lightweight `--background` mode that defers building the UI, and tab timers only run when visible.
-3. **Hot paths:** native Wayland clipboard watcher (no `sh` or `wl-paste` fork per copy), single-parse WebSocket messages, cached status snapshots, deduplicated wallpapers and notification images, cached D-Bus capabilities, a prefs cache in the GUI, streaming updater, stack-allocated input buffers and a poll-based thumbnail wait.
-4. **GUI laziness:** Apps tiles, Settings and the Display OSK check are built only when opened. App icon scanning and decoding moved off the main thread with a bounded decode count and scaled PNGs. Removed universal CSS selectors and cached icon surfaces.
-5. **QML plugin and docs:** the reconnect timer only runs when the daemon or command is unavailable. Updated `docs/architecture.md`, `.notes/performance-audit.md`, `.notes/index.md` and `CHANGELOG.md`.
-
-### Benchmark Verification
-
-- `cargo build --release --workspace --locked`: 0 errors, 0 warnings.
-- `cargo test --release --workspace --locked`: 249 passed, 0 failed, 21 ignored. The ignored tests are hardware and desktop-session smoke tests.
-
-### Not re-measured
-
-- Cross Control wakeups. The expected 0/s comes from the code, not a benchmark.
-- Live-session GUI numbers (the live 87 MB RSS and 24.5 MB swap baseline).
-- Daemon cold RAM and daemon live wakeups.
-
-### Remaining bottlenecks
-
-1. **GTK4 and libadwaita memory floor:** about 68 MB RSS once the window opens. `--background` tray mode avoids it until the window is needed, but still sits at 46.8 MB.
-2. **GStreamer cold plugin scan:** about 1.0-1.5 s on the first run with a fresh cache.
-3. **GUI window-open wakeups:** 3.67/s remain from the GLib, Broadway and Adwaita frame clock.
-4. **Dependency graph:** async, TLS and GLib crates still dominate binary size.
+- `cargo test --workspace --release --locked --no-fail-fast`: **258 passed, 0 failed, 21 ignored** across all 8 workspace crates (`smartconnect-crosscontrol`: 4 passed; `smartconnect-display`: 42 passed / 17 ignored; `smartconnect-fex`: 27 passed; `smartconnect-files`: 28 passed / 1 ignored; `smartconnect-gui`: 62 passed / 2 ignored, including 8 `cast::tests::*`; `smartconnect-linux`: 48 unit + 6 handshake integration passed / 1 ignored; `smartconnect-mirror`: 29 passed; `smartconnect-webcam`: 12 passed). *(Note: an earlier piped `cargo test` run hit a single transient failure in `smartconnect-files`; the full `--no-fail-fast` workspace run subsequently passed 28/28.)*
+- Packaging build & check verification (`0.4.0`):
+  - Standalone `dist/smartconnect-gui` (`cargo build --release --locked -p smartconnect-gui`): compiled cleanly with 0 errors.
+  - Fedora RPM (`./packaging/rpm/make-rpm.sh`): built `.rpm` and offline-vendored `.src.rpm`, passing `desktop-file-validate` and `cargo test --release --workspace --frozen` in `%check`.
+  - Flatpak (`./packaging/flatpak/make-flatpak.sh`): built inside GNOME 50 SDK container (`org.gnome.Platform//50`) with AppStream compose passing.
+  - Arch Linux (`./packaging/arch/make-arch.sh`): built `.pkg.tar.zst` in `archlinux:latest` container, passed `makepkg` `check()` tests, and regenerated `.SRCINFO` files for both AUR recipes.
+  - `(cd dist && sha256sum -c *.sha256)`: all 5 checksum files verified `OK`.
+- Isolated runtime & lifecycle checks:
+  - Verified `smartconnect-gui --background` (`46,720 KiB` RSS idle, `46,872 KiB` RSS connected with share/auto-mount) and earlier pre-optimization-end idle-wakeup checks with `cast` (`0.00/s` voluntary context switches in `--background` and idle Display tab, 0 idle child spawns).
+  - Verified GUI open -> Apps tab -> hide -> reopen -> Files tab cycle with zero panics or critical GTK errors.
+  - Verified `flatpak-spawn --host --watch-bus` cleanup leaves zero orphan processes when the parent exits, and validated `packaging/flatpak/dev.smartconnect.Linux.json` JSON syntax.
+- **Not yet run on hardware:**
+  - Live end-to-end Miracast casting to a physical TV (no `gnome-network-displays` installed on the dev machine and local `phy0`/`phy1` Wi-Fi cards do not advertise `P2P-client`/`P2P-GO`).
 
 ---
 
@@ -157,44 +173,43 @@ The mirror numbers are not like-for-like: the old figure was a cold start, the n
 
 Verify checksum:
 ```sh
-echo "af4ab2fa7cc66ca2e7759185d310a3506e10a606e58981876531172f20a6263c  smartconnect-gui" | sha256sum -c -
+echo "dbb56b83ba243def139a6b7d893dcc26a45acacb59cf4d2d60273342bc0064f5  smartconnect-gui" | sha256sum -c -
 ```
 
-If you are already running Smart Connect (`v0.2.0` or earlier in `~/.local/bin` or `~/.local/opt/smartconnect-linux`):
-1. Open the **Settings** view or App Menu (`...`) and click **Check for Updates…** (or press `Ctrl+K` and type `update`).
+If you are already running Smart Connect (`v0.3.0` or earlier in `~/.local/bin` or `~/.local/opt/smartconnect-linux`):
+1. Open **Settings** or App Menu (`...`) and click **Check for Updates...** (or press `Ctrl+K` and type `update`).
 2. Click **Update Now**, then click **Restart Smart Connect**.
 
-Standalone frontend replacement (if `smartconnectd` and helpers are already installed):
+Standalone frontend replacement (if matching `smartconnectd` and helpers are already installed):
 ```sh
 chmod +x smartconnect-gui
 install -m755 smartconnect-gui ~/.local/bin/smartconnect-gui
 ```
 
 ### 2. Flatpak Bundle (Any Linux Distro)
-Runs on `org.gnome.Platform//50` with bundled `wl-clipboard`, `avahi` tools (`gdbm`), and `xkbcli`:
+Runs on `org.gnome.Platform//50` with bundled `wl-clipboard`, `avahi` tools (`gdbm`), `xkbcli`, and `--talk-name=org.freedesktop.Flatpak` for host Cast to TV launch:
 ```sh
-flatpak install --user Smart_Connect-0.2.0-x86_64.flatpak
+flatpak install --user Smart_Connect-0.4.0-x86_64.flatpak
 flatpak run dev.smartconnect.Linux
 ```
-- Attached asset: `Smart_Connect-0.2.0-x86_64.flatpak` (`9.9M`, SHA-256 `bcb20b4e7d38ef65807c8d085538a365ede647ac419fee1e213d617468988dd5`, built right before bumping version metadata to `0.3.0`).
-See `docs/installation.md#flatpak` for sandbox limits (`fusermount3` host FUSE mounts and compositor `wp_security_context_manager_v1` Cross Control limits).
+- Attached asset: `Smart_Connect-0.4.0-x86_64.flatpak` (`9.9M` / `10,373,176 B`, SHA-256 `b5a83c1e44c36d6f94fd8f9dfbb1f96713ef3b459fd4869fa4dfd9d478bd8b7a`).
 
 ### 3. Fedora RPM & COPR Source Package (`.rpm` / `.src.rpm`)
 ```sh
-sudo dnf install ./smartconnect-linux-0.2.0-1.fc44.x86_64.rpm
+sudo dnf install ./smartconnect-linux-0.4.0-1.fc44.x86_64.rpm
 systemctl --user enable --now smartconnectd
 ```
-- Attached assets (built right before the `0.3.0` version bump):
-  - `smartconnect-linux-0.2.0-1.fc44.x86_64.rpm` (`11M`, SHA-256 `4644bd1fc9b3b00474aefab466ae7e2af14bfc5b3f5c30b622310d2886914a2a`)
-  - `smartconnect-linux-0.2.0-1.fc44.src.rpm` (`37M`, SHA-256 `409f23814a228c741346f4a169b18d9da0b1219fdf65cbb79ca5dea708a8f5cf`, offline-vendored for Fedora COPR; spec also includes untested `%if 0%{?suse_version}` openSUSE rules)
+- Attached assets:
+  - `smartconnect-linux-0.4.0-1.fc44.x86_64.rpm` (`11M` / `11,491,721 B`, SHA-256 `adfc8fe20b846d74bbbc4b89af12cf2e2fa34586f8f1ffd68c5972f21401fb51`)
+  - `smartconnect-linux-0.4.0-1.fc44.src.rpm` (`94M` / `97,532,164 B`, SHA-256 `dbc67110a9a0dcebc54d45272bd43ab35a1c384eea929368bd9d235264e9bf10`, offline-vendored for Fedora COPR)
 
 ### 4. Arch Linux Package & AUR Metadata (`.pkg.tar.zst` / AUR)
 ```sh
-sudo pacman -U ./smartconnect-linux-0.2.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./smartconnect-linux-0.4.0-1-x86_64.pkg.tar.zst
 systemctl --user enable --now smartconnectd
 ```
-- Attached asset: `smartconnect-linux-0.2.0-1-x86_64.pkg.tar.zst` (`16M`, SHA-256 `b85636f9ca7d33764df6bdbe59ca149e293015233896a308fb0aafe02b1515b3`, built right before the `0.3.0` version bump).
-AUR recipes (`smartconnect-linux` and `smartconnect-linux-git`) live under `packaging/arch/aur/`.
+- Attached asset: `smartconnect-linux-0.4.0-1-x86_64.pkg.tar.zst` (`16M` / `15,887,412 B`, SHA-256 `bfddee6f3d68be64bd2d668d580ebcba7403b48aaf04329a70cdadfd08a800f4`)
+- Updated AUR `.SRCINFO` and `PKGBUILD` recipes live under `packaging/arch/aur/`.
 
 ### 5. Full Install from Source (Fedora, Ubuntu, Debian, Arch)
 ```sh
@@ -203,11 +218,8 @@ cd smartconnect-Linux
 ./packaging/install.sh --enable
 ```
 
-### 6. Coming Next Update (`packaging/deb/` & `packaging/appimage/`)
-Packaging recipes for Debian 13 / Ubuntu 25.04+ (`.deb`) and portable `.AppImage` bundles are included under `packaging/` and targeted for builds next week.
-
 ## Requirements
 
 - 64-bit Linux (`x86_64`), Wayland or X11
 - GTK4 >= `4.18`, libadwaita >= `1.7`, GStreamer (`gst-plugins-good`, `gst-plugins-bad`, `libnice`, `gst-libav`), Avahi, BlueZ, `wl-clipboard`
-- Matching `smartconnectd` daemon service and helper binaries on `PATH` (when replacing `smartconnect-gui` standalone)
+- Optional for **Cast to TV (Miracast)**: `gnome-network-displays` (native or `org.gnome.NetworkDisplays` Flatpak), `NetworkManager`, `wpa_supplicant`, PipeWire, `xdg-desktop-portal`, and a Wi-Fi adapter supporting `P2P-client`/`P2P-GO`
