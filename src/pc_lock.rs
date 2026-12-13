@@ -186,12 +186,12 @@ async fn track_unlock(daemon: std::sync::Arc<Daemon>, session: String) {
 pub async fn run(daemon: std::sync::Arc<Daemon>, lock_command: Option<String>) {
     let mut frames = daemon.from_phone.subscribe();
     loop {
-        let (svc, data) = match frames.recv().await {
+        let f = match frames.recv().await {
             Ok(f) => f,
             Err(RecvError::Lagged(_)) => continue,
             Err(RecvError::Closed) => return,
         };
-        if svc != SERVICE_PC_LOCK || !is_lock_request(&data) {
+        if f.0 != SERVICE_PC_LOCK || !is_lock_request(&f.1) {
             continue;
         }
         let session = graphical_session().await;

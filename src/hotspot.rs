@@ -105,7 +105,7 @@ pub async fn run(daemon: Arc<Daemon>) {
     let mut current: Option<HotspotConfig> = None;
     let mut joined = false;
     loop {
-        let (svc, data) = match rx.recv().await {
+        let f = match rx.recv().await {
             Ok(m) => m,
             Err(RecvError::Lagged(n)) => {
                 warn!("hotspot: dropped {n} phone messages");
@@ -113,10 +113,10 @@ pub async fn run(daemon: Arc<Daemon>) {
             }
             Err(RecvError::Closed) => return,
         };
-        if svc != SERVICE_HOTSPOT {
+        if f.0 != SERVICE_HOTSPOT {
             continue;
         }
-        match parse(&data) {
+        match parse(&f.1) {
             Some(Event::Invite) => {
                 let cfg = HotspotConfig::generate();
                 info!(ssid = %cfg.ssid, "hotspot: phone offers its hotspot, sending config");
@@ -138,7 +138,7 @@ pub async fn run(daemon: Arc<Daemon>) {
                 None => warn!("hotspot: phone says tethered but we sent no config"),
             },
             Some(Event::Stopped) | Some(Event::Error(_)) => {
-                if let Some(Event::Error(code)) = parse(&data) {
+                if let Some(Event::Error(code)) = parse(&f.1) {
                     info!(code, "hotspot: phone cancelled");
                 } else {
                     info!("hotspot: phone stopped tethering");

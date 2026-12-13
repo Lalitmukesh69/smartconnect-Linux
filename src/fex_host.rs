@@ -59,7 +59,11 @@ where
 {
     let mut stream = stream;
     if target.starts_with("/download") {
-        stream.write_all(&server::download_response(registry, target)).await?;
+        let (head, transfer) = server::download_parts(registry, target);
+        stream.write_all(&head).await?;
+        if let Some(t) = transfer {
+            stream.write_all(&t.zip).await?;
+        }
         stream.shutdown().await.ok();
         return Ok(());
     }

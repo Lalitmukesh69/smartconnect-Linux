@@ -356,11 +356,11 @@ pub fn spawn_collector(daemon: Arc<Daemon>) {
     tokio::spawn(async move {
         loop {
             match rx.recv().await {
-                Ok((svc, data)) => {
+                Ok(f) => {
                     let became_enabled = {
                         let mut st = store().lock().unwrap();
                         let was = st.enabled();
-                        st.apply(svc, &data) && !was && st.enabled()
+                        st.apply(f.0, &f.1) && !was && st.enabled()
                     };
                     if became_enabled && PENDING_SYNC.swap(false, std::sync::atomic::Ordering::SeqCst) {
                         request_sync(&daemon);

@@ -157,12 +157,12 @@ impl Helpers {
         let mut frames = daemon.from_phone.subscribe();
         let mut ours: Option<Child> = None;
         loop {
-            let data: Value = match frames.recv().await {
-                Ok((SERVICE_CROSS_CONTROL, d)) => d,
+            let f = match frames.recv().await {
+                Ok(f) if f.0 == SERVICE_CROSS_CONTROL => f,
                 Ok(_) | Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => return,
             };
-            if data.get("cmd").and_then(Value::as_i64) != Some(0) {
+            if f.1.get("cmd").and_then(Value::as_i64) != Some(0) {
                 continue;
             }
             if let Some(c) = ours.as_mut()
@@ -195,12 +195,12 @@ impl Helpers {
     async fn answer_webcam(self: Arc<Self>, daemon: Arc<Daemon>) {
         let mut frames = daemon.from_phone.subscribe();
         loop {
-            let data: Value = match frames.recv().await {
-                Ok((webcam::SERVICE_WEBCAM, d)) => d,
+            let f = match frames.recv().await {
+                Ok(f) if f.0 == webcam::SERVICE_WEBCAM => f,
                 Ok(_) | Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => return,
             };
-            if !webcam::is_phone_request(&data) {
+            if !webcam::is_phone_request(&f.1) {
                 continue;
             }
             if lock_held(&webcam_lock_path()) {
@@ -234,11 +234,12 @@ impl Helpers {
         let mut frames = daemon.from_phone.subscribe();
         let ours: Arc<Mutex<Option<u32>>> = Arc::default();
         loop {
-            let data: Value = match frames.recv().await {
-                Ok((SERVICE_DISPLAY, d)) => d,
+            let f = match frames.recv().await {
+                Ok(f) if f.0 == SERVICE_DISPLAY => f,
                 Ok(_) | Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => return,
             };
+            let data = f.1.clone();
             let Some(share) = display_request(&data) else { continue };
             if ours.lock().unwrap().is_some_and(alive) {
                 continue; // ours is up (maybe still connecting); it answers the phone itself
