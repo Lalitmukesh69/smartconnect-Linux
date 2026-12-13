@@ -197,8 +197,6 @@ pub const CSS_LIGHT_COLORS: &str = r#"
   --raised: #F5F5F5;
   --sunken: #F5F5F5;
   --active-fill: #E8E6E1;
-  --seg-track-bg: #F5F5F5;
-  --seg-active-bg: #FFFFFF;
   --border: #D1D1CD;
   --border-subtle: #E8E6E1;
   --text: #121516;
@@ -233,8 +231,6 @@ pub const CSS_DARK_COLORS: &str = r#"
   --raised: #262828;
   --sunken: #262828;
   --active-fill: #262828;
-  --seg-track-bg: #100E12;
-  --seg-active-bg: #262828;
   --border: rgba(255, 255, 255, 0.08);
   --border-subtle: rgba(255, 255, 255, 0.06);
   --text: #E0E0E0;

@@ -1,8 +1,8 @@
 //! Integrated Settings page replacing the Preferences, Shortcuts, and About modals.
 //!
 //! Provides five sections (`General`, `Appearance`, `Service & diagnostics`, `Shortcuts`, `About`),
-//! live Day/Night/System theme switching, Expanded/Compact sidebar control, real daemon/cache
-//! diagnostics, and clean navigation back to the main workspace.
+//! live Day/Night/System theme switching, real daemon/cache diagnostics, and clean navigation back
+//! to the main workspace.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -28,7 +28,6 @@ pub struct SettingsCallbacks {
     pub on_check_updates: Box<dyn Fn()>,
     pub on_start_service: Box<dyn Fn()>,
     pub on_open_developer: Box<dyn Fn()>,
-    pub on_sidebar_compact: Box<dyn Fn(bool)>,
     pub on_toast: Box<dyn Fn(&str)>,
 }
 
@@ -52,8 +51,10 @@ pub struct SettingsView {
     day_check: ModernIcon,
     night_check: ModernIcon,
     system_check: ModernIcon,
-    seg_expanded: gtk::ToggleButton,
-    seg_compact: gtk::ToggleButton,
+    day_preview: gtk::DrawingArea,
+    night_preview: gtk::DrawingArea,
+    system_preview: gtk::DrawingArea,
+    dark_notify_id: RefCell<Option<glib::SignalHandlerId>>,
     syncing_appearance: Cell<bool>,
     syncing_general: Cell<bool>,
     // Service & diagnostics
@@ -197,8 +198,9 @@ impl SettingsView {
             day_check,
             night_check,
             system_check,
-            seg_expanded,
-            seg_compact,
+            day_preview,
+            night_preview,
+            system_preview,
         ) = build_appearance_page();
         content_stack.add_named(&appearance_page, Some("appearance"));
 
@@ -241,8 +243,10 @@ impl SettingsView {
             day_check,
             night_check,
             system_check,
-            seg_expanded,
-            seg_compact,
+            day_preview,
+            night_preview,
+            system_preview,
+            dark_notify_id: RefCell::new(None),
             syncing_appearance: Cell::new(false),
             syncing_general: Cell::new(false),
             service_helper,
@@ -326,14 +330,6 @@ impl SettingsView {
         }
     }
 
-    pub fn set_compact_state(&self, compact: bool) {
-        self.set_compact(compact);
-        self.syncing_appearance.set(true);
-        self.seg_expanded.set_active(!compact);
-        self.seg_compact.set_active(compact);
-        self.syncing_appearance.set(false);
-    }
-
     pub fn sync_from_prefs(&self) {
         let p = prefs::load();
 
@@ -344,7 +340,7 @@ impl SettingsView {
         self.syncing_general.set(false);
 
         let mode = ThemeMode::from_str(&p.appearance.theme);
-        self.sync_appearance_controls(mode, p.appearance.sidebar_compact);
+        self.sync_appearance_controls(mode);
     }
 
     pub fn set_has_tray(&self, has_tray: bool) {
@@ -410,7 +406,7 @@ impl SettingsView {
         self.syncing_general.set(false);
     }
 
-    fn sync_appearance_controls(&self, mode: ThemeMode, compact: bool) {
+    fn sync_appearance_controls(&self, mode: ThemeMode) {
         self.syncing_appearance.set(true);
         self.day_card.set_active(mode == ThemeMode::Day);
         self.night_card.set_active(mode == ThemeMode::Night);
@@ -422,12 +418,16 @@ impl SettingsView {
         let effective_dark = match mode {
             ThemeMode::Day => false,
             ThemeMode::Night => true,
-            ThemeMode::System => adw::StyleManager::default().is_dark(),
+            ThemeMode::System => crate::tokens::is_dark_active(),
         };
         self.night_switch.set_active(effective_dark);
-        self.seg_expanded.set_active(!compact);
-        self.seg_compact.set_active(compact);
         self.syncing_appearance.set(false);
+    }
+
+    fn queue_preview_redraw(&self) {
+        self.day_preview.queue_draw();
+        self.night_preview.queue_draw();
+        self.system_preview.queue_draw();
     }
 
     fn apply_theme_choice(&self, mode: ThemeMode) {
@@ -437,7 +437,8 @@ impl SettingsView {
             p.appearance.theme = mode.as_str().to_owned();
             let _ = prefs::save_gui(&p);
         }
-        self.sync_appearance_controls(mode, p.appearance.sidebar_compact);
+        self.sync_appearance_controls(mode);
+        self.queue_preview_redraw();
     }
 
     fn connect_signals(self: &Rc<Self>, cb: &Rc<SettingsCallbacks>) {
@@ -512,25 +513,16 @@ impl SettingsView {
                 v.apply_theme_choice(mode);
             });
         }
-        for (btn, compact) in [(&self.seg_expanded, false), (&self.seg_compact, true)] {
+        {
             let weak = Rc::downgrade(self);
-            let cb = cb.clone();
-            btn.connect_toggled(move |b| {
-                if !b.is_active() {
-                    return;
-                }
+            let id = adw::StyleManager::default().connect_dark_notify(move |_| {
                 let Some(v) = weak.upgrade() else { return };
-                if v.syncing_appearance.get() {
-                    return;
+                if theme::active_mode() == ThemeMode::System {
+                    v.sync_appearance_controls(ThemeMode::System);
+                    v.queue_preview_redraw();
                 }
-                let mut p = prefs::load();
-                if p.appearance.sidebar_compact != compact {
-                    p.appearance.sidebar_compact = compact;
-                    let _ = prefs::save_gui(&p);
-                }
-                v.set_compact(compact);
-                (cb.on_sidebar_compact)(compact);
             });
+            *self.dark_notify_id.borrow_mut() = Some(id);
         }
 
         // Diagnostics start service button
@@ -575,6 +567,14 @@ impl SettingsView {
                     }
                 });
             });
+        }
+    }
+}
+
+impl Drop for SettingsView {
+    fn drop(&mut self) {
+        if let Some(id) = self.dark_notify_id.borrow_mut().take() {
+            adw::StyleManager::default().disconnect(id);
         }
     }
 }
@@ -683,8 +683,9 @@ fn build_appearance_page() -> (
     ModernIcon,
     ModernIcon,
     ModernIcon,
-    gtk::ToggleButton,
-    gtk::ToggleButton,
+    gtk::DrawingArea,
+    gtk::DrawingArea,
+    gtk::DrawingArea,
 ) {
     let (header, _, _) = page_header("Appearance", "Choose how Smart Connect looks on your desktop.", None::<&gtk::Widget>);
 
@@ -696,9 +697,9 @@ fn build_appearance_page() -> (
         &night_switch,
     );
 
-    let (day_card, day_check) = theme_preview_card("Day", PreviewKind::Day, None);
-    let (night_card, night_check) = theme_preview_card("Night", PreviewKind::Night, Some(&day_card));
-    let (system_card, system_check) = theme_preview_card("System", PreviewKind::System, Some(&day_card));
+    let (day_card, day_check, day_preview) = theme_preview_card("Day", PreviewKind::Day, None);
+    let (night_card, night_check, night_preview) = theme_preview_card("Night", PreviewKind::Night, Some(&day_card));
+    let (system_card, system_check, system_preview) = theme_preview_card("System", PreviewKind::System, Some(&day_card));
 
     let cards_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -717,37 +718,9 @@ fn build_appearance_page() -> (
     theme_card.append(&night_row);
     theme_card.append(&cards_row);
 
-    let seg_expanded = gtk::ToggleButton::builder()
-        .label("Expanded")
-        .css_classes(["sc-seg-btn"])
-        .build();
-    let seg_compact = gtk::ToggleButton::builder()
-        .label("Compact")
-        .group(&seg_expanded)
-        .css_classes(["sc-seg-btn"])
-        .build();
-    let seg_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(2)
-        .css_classes(["sc-seg-control"])
-        .valign(gtk::Align::Center)
-        .build();
-    seg_box.append(&seg_expanded);
-    seg_box.append(&seg_compact);
-
-    let sidebar_row = surface_row(
-        None,
-        "Sidebar",
-        Some("Show labels or icons only"),
-        &seg_box,
-    );
-    let layout_card = surface();
-    layout_card.append(&sidebar_row);
-
     let col = settings_column();
     col.append(&header);
     col.append(&settings_section("Theme", &theme_card));
-    col.append(&settings_section("Layout", &layout_card));
 
     (
         page_scroller(&col, CONTENT_MAX_WIDTH).upcast(),
@@ -758,8 +731,9 @@ fn build_appearance_page() -> (
         day_check,
         night_check,
         system_check,
-        seg_expanded,
-        seg_compact,
+        day_preview,
+        night_preview,
+        system_preview,
     )
 }
 
@@ -774,7 +748,7 @@ fn theme_preview_card(
     title: &str,
     kind: PreviewKind,
     group: Option<&gtk::ToggleButton>,
-) -> (gtk::ToggleButton, ModernIcon) {
+) -> (gtk::ToggleButton, ModernIcon, gtk::DrawingArea) {
     let preview = gtk::DrawingArea::builder()
         .content_height(96)
         .hexpand(true)
@@ -818,7 +792,7 @@ fn theme_preview_card(
     if let Some(g) = group {
         btn.set_group(Some(g));
     }
-    (btn, check)
+    (btn, check, preview)
 }
 
 fn draw_theme_preview(cr: &cairo::Context, w: f64, h: f64, kind: PreviewKind) {
@@ -1174,7 +1148,6 @@ mod tests {
                     on_check_updates: Box::new(|| {}),
                     on_start_service: Box::new(|| {}),
                     on_open_developer: Box::new(|| {}),
-                    on_sidebar_compact: Box::new(|_| {}),
                     on_toast: Box::new(|_| {}),
                 },
             );
@@ -1187,17 +1160,18 @@ mod tests {
             view.switch_tab("about");
             assert_eq!(view.content_stack.visible_child_name().as_deref(), Some("about"));
 
-            view.set_compact_state(true);
+            view.set_compact(true);
             assert!(view.sidebar_root.has_css_class("collapsed"));
-            assert!(view.seg_compact.is_active());
-            assert!(!view.seg_expanded.is_active());
             assert_eq!(view.nav_buttons[0].1.size_request(), (40, 40));
 
-            view.set_compact_state(false);
+            view.set_compact(false);
             assert!(!view.sidebar_root.has_css_class("collapsed"));
-            assert!(view.seg_expanded.is_active());
-            assert!(!view.seg_compact.is_active());
             assert_eq!(view.nav_buttons[0].1.size_request(), (-1, HEIGHT_NAV_ITEM));
+
+            view.sync_appearance_controls(ThemeMode::System);
+            assert!(view.system_card.is_active());
+            assert!(!view.day_card.is_active());
+            assert!(!view.night_card.is_active());
         });
     }
 }

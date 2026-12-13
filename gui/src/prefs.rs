@@ -67,7 +67,7 @@ pub struct AppearancePrefs {
 impl Default for AppearancePrefs {
     fn default() -> Self {
         Self {
-            theme: "day".into(),
+            theme: "system".into(),
             sidebar_compact: false,
         }
     }
@@ -75,10 +75,11 @@ impl Default for AppearancePrefs {
 
 impl AppearancePrefs {
     pub fn sanitized(mut self) -> Self {
-        self.theme = self.theme.trim().to_ascii_lowercase();
-        if !matches!(self.theme.as_str(), "day" | "night" | "system") {
-            self.theme = "day".into();
-        }
+        self.theme = match self.theme.trim().to_ascii_lowercase().as_str() {
+            "day" | "light" => "day".into(),
+            "night" | "dark" => "night".into(),
+            _ => "system".into(),
+        };
         self
     }
 }
@@ -656,14 +657,20 @@ mod tests {
     #[test]
     fn appearance_prefs_defaults_and_sanitizes() {
         let p: Prefs = serde_json::from_str("{}").unwrap();
-        assert_eq!(p.appearance.theme, "day");
+        assert_eq!(p.appearance.theme, "system");
         assert!(!p.appearance.sidebar_compact);
 
         let night = AppearancePrefs { theme: "NIGHT".into(), sidebar_compact: true }.sanitized();
         assert_eq!(night.theme, "night");
         assert!(night.sidebar_compact);
 
+        let light = AppearancePrefs { theme: "light".into(), sidebar_compact: false }.sanitized();
+        assert_eq!(light.theme, "day");
+
+        let auto = AppearancePrefs { theme: "auto".into(), sidebar_compact: false }.sanitized();
+        assert_eq!(auto.theme, "system");
+
         let fallback = AppearancePrefs { theme: "sepia".into(), sidebar_compact: false }.sanitized();
-        assert_eq!(fallback.theme, "day");
+        assert_eq!(fallback.theme, "system");
     }
 }

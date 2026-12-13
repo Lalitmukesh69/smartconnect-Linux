@@ -430,8 +430,8 @@ window.sc-root button.sc-btn-row-action,
 
 window.sc-root button.sc-btn-ghost,
 .sc-dialog button.sc-btn-ghost,
-window.sc-root button.flat:not(.sc-dialog-dev-handle):not(.sc-pop-item):not(.sc-seg-btn):not(.sc-theme-card):not(.sc-btn-surface-row),
-.sc-dialog button.flat:not(.sc-dialog-dev-handle):not(.sc-pop-item):not(.sc-seg-btn):not(.sc-theme-card):not(.sc-btn-surface-row) {
+window.sc-root button.flat:not(.sc-dialog-dev-handle):not(.sc-pop-item):not(.sc-theme-card):not(.sc-btn-surface-row),
+.sc-dialog button.flat:not(.sc-dialog-dev-handle):not(.sc-pop-item):not(.sc-theme-card):not(.sc-btn-surface-row) {
   background-color: transparent;
   background-image: none;
   color: var(--text-muted);
@@ -447,8 +447,8 @@ window.sc-root button.flat:not(.sc-dialog-dev-handle):not(.sc-pop-item):not(.sc-
 
 window.sc-root button.sc-btn-ghost:hover,
 .sc-dialog button.sc-btn-ghost:hover,
-window.sc-root button.flat:not(.sc-dialog-dev-handle):not(.sc-pop-item):not(.sc-seg-btn):not(.sc-theme-card):not(.sc-btn-surface-row):hover,
-.sc-dialog button.flat:not(.sc-dialog-dev-handle):not(.sc-pop-item):not(.sc-seg-btn):not(.sc-theme-card):not(.sc-btn-surface-row):hover {
+window.sc-root button.flat:not(.sc-dialog-dev-handle):not(.sc-pop-item):not(.sc-theme-card):not(.sc-btn-surface-row):hover,
+.sc-dialog button.flat:not(.sc-dialog-dev-handle):not(.sc-pop-item):not(.sc-theme-card):not(.sc-btn-surface-row):hover {
   background-color: var(--sunken);
   color: var(--text-strong);
 }
@@ -791,47 +791,7 @@ button.sc-btn-surface-row:hover .sc-row {
   color: var(--text-strong);
 }
 
-/* ── Settings Page: Theme Preview Cards, Segmented Control & Status Pill ───── */
-
-.sc-seg-control {
-  background-color: var(--seg-track-bg);
-  background-image: none;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-  padding: 3px;
-}
-
-window.sc-root .sc-seg-control button.toggle.sc-seg-btn,
-.sc-seg-control button.toggle.sc-seg-btn {
-  background-color: transparent;
-  background-image: none;
-  border: 1px solid transparent;
-  border-radius: var(--radius-pill);
-  color: var(--text-muted);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  min-height: 28px;
-  min-width: 76px;
-  padding: 0 14px;
-  margin: 0;
-  box-shadow: none;
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
-}
-
-window.sc-root .sc-seg-control button.toggle.sc-seg-btn:hover,
-.sc-seg-control button.toggle.sc-seg-btn:hover {
-  background-color: transparent;
-  color: var(--text-strong);
-}
-
-window.sc-root .sc-seg-control button.toggle.sc-seg-btn:checked,
-.sc-seg-control button.toggle.sc-seg-btn:checked,
-window.sc-root .sc-seg-control button.toggle.sc-seg-btn:checked:hover {
-  background-color: var(--seg-active-bg);
-  background-image: none;
-  border-color: var(--border);
-  color: var(--text-strong);
-}
+/* ── Settings Page: Theme Preview Cards & Status Pill ───────────────────── */
 
 window.sc-root button.toggle.sc-theme-card,
 button.toggle.sc-theme-card {
@@ -1812,7 +1772,6 @@ window.sc-root switch:focus-visible,
 window.sc-root checkbutton:focus-visible,
 window.sc-root button.toggle:focus-visible,
 window.sc-root toggle-group > toggle:focus-visible,
-button.toggle.sc-seg-btn:focus-visible,
 button.toggle.sc-theme-card:focus-visible,
 .sc-dialog button:focus-visible,
 .sc-dialog entry:focus-visible,
@@ -1850,9 +1809,9 @@ pub enum ThemeMode {
 impl ThemeMode {
     pub fn from_str(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "day" | "light" => Self::Day,
             "night" | "dark" => Self::Night,
-            "system" | "auto" => Self::System,
-            _ => Self::Day,
+            _ => Self::System,
         }
     }
 
@@ -1891,12 +1850,29 @@ fn inter_font_setting(current: Option<&str>) -> String {
 
 thread_local! {
     static PROVIDER: std::cell::RefCell<Option<gtk::CssProvider>> = const { std::cell::RefCell::new(None) };
-    static ACTIVE_MODE: Cell<ThemeMode> = const { Cell::new(ThemeMode::Day) };
+    static ACTIVE_MODE: Cell<ThemeMode> = const { Cell::new(ThemeMode::System) };
+    static LAST_APPLIED_DARK: Cell<Option<bool>> = const { Cell::new(None) };
     static WATCHING_SYSTEM: Cell<bool> = const { Cell::new(false) };
     static BRAND_TEXTURES: std::cell::RefCell<[Option<gdk::Texture>; 2]> = const { std::cell::RefCell::new([None, None]) };
     static BRAND_LOGOS: std::cell::RefCell<Vec<gtk::glib::WeakRef<gtk::Picture>>> = const { std::cell::RefCell::new(Vec::new()) };
     static ICON_SURFACES: std::cell::RefCell<HashMap<(IconKind, i32, i32, i32, i32, u32), cairo::ImageSurface>> =
         std::cell::RefCell::new(HashMap::new());
+}
+
+fn system_prefers_dark(mgr: &adw::StyleManager) -> bool {
+    if mgr.system_supports_color_schemes() {
+        return mgr.is_dark();
+    }
+    if mgr.is_dark() {
+        return true;
+    }
+    if let Ok(theme) = std::env::var("GTK_THEME") {
+        let lower = theme.to_ascii_lowercase();
+        if lower.ends_with(":dark") || lower.ends_with("-dark") {
+            return true;
+        }
+    }
+    gtk::Settings::default().is_some_and(|s| s.is_gtk_application_prefer_dark_theme())
 }
 
 fn resolved_is_dark(mode: ThemeMode) -> bool {
@@ -1911,14 +1887,30 @@ fn resolved_is_dark(mode: ThemeMode) -> bool {
             true
         }
         ThemeMode::System => {
-            mgr.set_color_scheme(adw::ColorScheme::Default);
-            mgr.is_dark()
+            if mgr.system_supports_color_schemes() {
+                mgr.set_color_scheme(adw::ColorScheme::Default);
+                mgr.is_dark()
+            } else {
+                let dark = system_prefers_dark(&mgr);
+                mgr.set_color_scheme(if dark {
+                    adw::ColorScheme::PreferDark
+                } else {
+                    adw::ColorScheme::Default
+                });
+                dark
+            }
         }
     }
 }
 
 fn reload_css(dark: bool) {
+    let already_applied = LAST_APPLIED_DARK.with(|d| d.get()) == Some(dark)
+        && PROVIDER.with(|slot| slot.borrow().is_some());
+    if already_applied {
+        return;
+    }
     crate::tokens::set_dark_active(dark);
+    LAST_APPLIED_DARK.with(|d| d.set(Some(dark)));
     PROVIDER.with(|slot| {
         let mut slot = slot.borrow_mut();
         let provider = slot.get_or_insert_with(|| {
@@ -1933,6 +1925,11 @@ fn reload_css(dark: bool) {
         provider.load_from_string(&stylesheet_for(dark));
     });
     refresh_brand_logos(dark);
+}
+
+/// Returns the currently selected theme mode (`Day`, `Night`, or `System`).
+pub fn active_mode() -> ThemeMode {
+    ACTIVE_MODE.with(|m| m.get())
 }
 
 /// Initializes theme system at startup for `mode` and follows system dark-mode changes when in `System`.
@@ -1959,9 +1956,24 @@ pub fn set_theme_mode(mode: ThemeMode) {
     reload_css(dark);
 }
 
+/// Drops cached icon surfaces and brand textures when the window is torn down to the tray.
+pub fn trim_hidden() {
+    ICON_SURFACES.with(|cache| {
+        let mut map = cache.borrow_mut();
+        map.clear();
+        map.shrink_to(0);
+    });
+    BRAND_TEXTURES.with(|slot| {
+        *slot.borrow_mut() = [None, None];
+    });
+    BRAND_LOGOS.with(|list| {
+        list.borrow_mut().retain(|w| w.upgrade().is_some());
+    });
+}
+
 #[cfg(test)]
 pub fn apply_theme() {
-    init_theme(ThemeMode::Day);
+    init_theme(ThemeMode::System);
 }
 
 /// Formats `path` cleanly for UI display, collapsing a leading `$HOME` into `~`.
@@ -1993,6 +2005,7 @@ pub enum IconKind {
     Smartphone,
     AppsGrid,
     Monitor,
+    Cast,
     Camera,
     Folder,
     Bell,
@@ -2100,7 +2113,7 @@ impl ModernIcon {
                 draw_icon(&off, kind, rgba);
                 drop(off);
                 surf.flush();
-                if map.len() >= 512 {
+                if map.len() >= 96 {
                     map.clear();
                 }
                 map.insert(key, surf.clone());
@@ -2184,6 +2197,25 @@ fn draw_icon(cr: &cairo::Context, kind: IconKind, rgba: (f64, f64, f64, f64)) {
             cr.move_to(8.0, 20.5);
             cr.line_to(16.0, 20.5);
             let _ = cr.stroke();
+        }
+        IconKind::Cast => {
+            // Screen frame open at bottom-left for cast arcs (Lucide / AirPlay-inspired geometry).
+            cr.move_to(2.8, 9.8);
+            cr.line_to(2.8, 6.2);
+            cr.curve_to(2.8, 4.9, 3.7, 4.0, 5.0, 4.0);
+            cr.line_to(19.0, 4.0);
+            cr.curve_to(20.3, 4.0, 21.2, 4.9, 21.2, 6.2);
+            cr.line_to(21.2, 16.8);
+            cr.curve_to(21.2, 18.1, 20.3, 19.0, 19.0, 19.0);
+            cr.line_to(13.8, 19.0);
+            let _ = cr.stroke();
+            // Wireless cast quarter-arcs radiating from bottom-left (3.2, 19.5).
+            cr.arc(3.2, 19.5, 8.2, -std::f64::consts::FRAC_PI_2, 0.0);
+            let _ = cr.stroke();
+            cr.arc(3.2, 19.5, 4.8, -std::f64::consts::FRAC_PI_2, 0.0);
+            let _ = cr.stroke();
+            cr.arc(3.2, 19.5, 1.35, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
         }
         IconKind::Camera => {
             rounded_rect(cr, 2.5, 6.2, 19.0, 13.6, 2.4);
@@ -3226,6 +3258,18 @@ mod tests {
             set_theme_mode(ThemeMode::Day);
             assert_eq!(pic.paintable().as_ref(), Some(light_tex.upcast_ref()));
         });
+    }
+
+    #[test]
+    fn theme_mode_defaults_to_system() {
+        assert_eq!(ThemeMode::from_str(""), ThemeMode::System);
+        assert_eq!(ThemeMode::from_str("unknown"), ThemeMode::System);
+        assert_eq!(ThemeMode::from_str("system"), ThemeMode::System);
+        assert_eq!(ThemeMode::from_str("auto"), ThemeMode::System);
+        assert_eq!(ThemeMode::from_str("day"), ThemeMode::Day);
+        assert_eq!(ThemeMode::from_str("light"), ThemeMode::Day);
+        assert_eq!(ThemeMode::from_str("night"), ThemeMode::Night);
+        assert_eq!(ThemeMode::from_str("dark"), ThemeMode::Night);
     }
 
 }
