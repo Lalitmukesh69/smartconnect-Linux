@@ -1,6 +1,7 @@
 //! Smart Connect for Linux: GTK4/libadwaita front-end for `smartconnectd`.
 
 mod apps;
+mod cast;
 pub mod components;
 mod daemon;
 mod crosscontrol;

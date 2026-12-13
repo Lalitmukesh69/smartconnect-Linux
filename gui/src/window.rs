@@ -12,11 +12,12 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use crate::apps::{self, AppsPage};
+use crate::cast::{CastSection, CastService, CastState};
 use crate::components::*;
 use crate::crosscontrol::CrossControlPage;
 use crate::daemon::{self, Event, Notification, Reply, Status};
 use crate::display::DisplayPage;
-use crate::files::FilesPage;
+use crate::files::{FilesPage, MountService};
 use crate::icons::{self, IconSlot, Query};
 use crate::lastdevice::{self, LastDevice};
 use crate::lifecycle::{self, Daemon};
@@ -169,9 +170,22 @@ pub struct Ui {
     pair: PairDialog,
     apps: Rc<AppsPage>,
     display: Rc<DisplayPage>,
+    cast: Rc<CastSection>,
+    cast_svc: Rc<CastService>,
     webcam: Rc<WebcamPage>,
     cross: Rc<CrossControlPage>,
     files: Rc<FilesPage>,
+    files_svc: Rc<MountService>,
+    /// Viewer `smartconnect-mirror` process (shared with `AppController` so hiding to tray keeps it running).
+    mirror: Rc<RefCell<Option<Mirror>>>,
+    /// Shared notification dismissals across hide/reopen cycles.
+    dismissed: Rc<RefCell<HashSet<String>>>,
+    /// Callback to tear down the window cleanly into tray mode.
+    on_hide: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Callback to start watching a standalone mirror viewer process.
+    on_watch_mirror: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Callback to stop daemon and quit cleanly.
+    on_quit: RefCell<Option<Rc<dyn Fn()>>>,
     /// The system-tray item, when the desktop has a StatusNotifierHost.
     tray: Rc<RefCell<Option<tray::Tray>>>,
     /// Tracks how the daemon is running, so Quit stops the right thing.
@@ -186,14 +200,11 @@ struct State {
     busy: bool,
     /// The daemon was just launched; keep the "Starting…" spinner until the socket answers.
     starting: bool,
-    mirror: Option<Mirror>,
     /// A whole-screen mirror request to the stream host is in flight.
     mirror_pending: bool,
     show_qr: bool,
     qr_path: Option<String>,
     rows: HashMap<String, NotifRow>,
-    /// Notifications cleared from this PC's list (Dismiss / Clear all).
-    dismissed: HashSet<String>,
     logged_first: bool,
     /// Packages whose desktop popups the daemon suppresses (`notif_mute`); `None` until asked.
     muted: Option<Vec<String>>,
@@ -402,13 +413,32 @@ struct NotifRow {
 }
 
 /// Shows the image at `path` (a `?md5` suffix is ignored) or the icon placeholder.
-fn show_wallpaper(picture: &gtk::Picture, stack: &gtk::Stack, path: Option<&str>) {
-    match path.map(|p| p.split('?').next().unwrap_or(p)).map(gdk::Texture::from_filename) {
-        Some(Ok(texture)) => {
+/// Decodes at 2x target thumbnail cover dimensions via GdkPixbuf instead of full phone resolution.
+fn show_wallpaper(picture: &gtk::Picture, stack: &gtk::Stack, path: Option<&str>, max_w: i32, max_h: i32) {
+    let clean = path.map(|p| p.split('?').next().unwrap_or(p));
+    let tex = clean.and_then(|p| {
+        let (tw, th) = (max_w * 2, max_h * 2);
+        let (sw, sh) = gtk::gdk_pixbuf::Pixbuf::file_info(p)
+            .map(|(_, w, h)| {
+                if w <= 0 || h <= 0 {
+                    (tw, th)
+                } else {
+                    let scale = f64::max(f64::from(tw) / f64::from(w), f64::from(th) / f64::from(h)).min(1.0);
+                    ((f64::from(w) * scale).ceil() as i32, (f64::from(h) * scale).ceil() as i32)
+                }
+            })
+            .unwrap_or((tw, th));
+        gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(p, sw, sh, true)
+            .ok()
+            .map(|pb| gdk::Texture::for_pixbuf(&pb))
+            .or_else(|| gdk::Texture::from_filename(p).ok())
+    });
+    match tex {
+        Some(texture) => {
             picture.set_paintable(Some(&texture));
             stack.set_visible_child_name("picture");
         }
-        _ => {
+        None => {
             picture.set_paintable(None::<&gdk::Paintable>);
             stack.set_visible_child_name("placeholder");
         }
@@ -1205,7 +1235,7 @@ impl PhonePage {
         phone_mockup.add_overlay(&home_bar);
 
         let last = lastdevice::load();
-        show_wallpaper(&wallpaper, &thumb_stack, last.wallpaper_path());
+        show_wallpaper(&wallpaper, &thumb_stack, last.wallpaper_path(), 76, 156);
 
         let status_dot = status_dot(8, false);
         let status_pill = gtk::Label::builder().label("Endpoint standby").build();
@@ -1674,8 +1704,35 @@ impl PairDialog {
     }
 }
 
+struct RuntimeHandles {
+    daemon_ctl: Rc<RefCell<Daemon>>,
+    tray: Rc<RefCell<Option<tray::Tray>>>,
+    files: Rc<MountService>,
+    cast: Rc<CastService>,
+    mirror: Rc<RefCell<Option<Mirror>>>,
+    cross: Rc<RefCell<Mirror>>,
+    dismissed: Rc<RefCell<HashSet<String>>>,
+}
+
 impl Ui {
+    #[cfg(test)]
     pub fn new(app: &adw::Application) -> Rc<Self> {
+        Self::new_with_runtime(
+            app,
+            RuntimeHandles {
+                daemon_ctl: Rc::default(),
+                tray: Rc::default(),
+                files: MountService::new(),
+                cast: CastService::new(),
+                mirror: Rc::default(),
+                cross: Rc::new(RefCell::new(Mirror::cross_control())),
+                dismissed: Rc::default(),
+            },
+            false,
+        )
+    }
+
+    fn new_with_runtime(app: &adw::Application, rt: RuntimeHandles, skip_update_check: bool) -> Rc<Self> {
         let initial_prefs = prefs::load();
         let win_prefs = initial_prefs.window;
         let compact_initial = initial_prefs.appearance.sidebar_compact;
@@ -1689,8 +1746,10 @@ impl Ui {
         let toasts = adw::ToastOverlay::new();
         let (apps, apps_w) = AppsPage::build(&toasts);
         let (display, display_w) = DisplayPage::build(&toasts);
+        let cast_svc = rt.cast;
+        let (cast, cast_w) = CastSection::build(&toasts, cast_svc.clone());
         let (webcam, webcam_w) = WebcamPage::build(&toasts);
-        let (cross, cross_modes, cross_position) = CrossControlPage::build(&toasts, display.clone());
+        let (cross, cross_modes, cross_position) = CrossControlPage::build_with_runner(&toasts, display.clone(), rt.cross);
         let display_column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(crate::tokens::SPACE_10)
@@ -1702,9 +1761,10 @@ impl Ui {
             .build();
         display_column.append(&cross_modes);
         display_column.append(&cross_position);
+        display_column.append(&cast_w);
         display_column.append(&display_w);
         let display_w = page_scroller(&display_column, crate::tokens::CONTENT_MAX_WIDTH);
-        let (files, files_w) = FilesPage::build(&toasts);
+        let (files, files_w) = FilesPage::build(&toasts, rt.files.clone());
 
         views.add_named(&phone_w, Some("phone"));
         views.add_named(&apps_w, Some("apps"));
@@ -1878,11 +1938,19 @@ impl Ui {
             pair,
             apps,
             display,
+            cast,
+            cast_svc,
             webcam,
             cross,
             files,
-            tray: Rc::default(),
-            daemon_ctl: Rc::default(),
+            files_svc: rt.files,
+            mirror: rt.mirror,
+            dismissed: rt.dismissed,
+            on_hide: RefCell::default(),
+            on_watch_mirror: RefCell::default(),
+            on_quit: RefCell::default(),
+            tray: rt.tray,
+            daemon_ctl: rt.daemon_ctl,
             state: RefCell::new(State { last: lastdevice::load(), ..State::default() }),
         });
         *weak_slot.borrow_mut() = Rc::downgrade(&ui);
@@ -1914,6 +1982,9 @@ impl Ui {
         ui.refresh_down();
         ui.refresh_settings_diagnostics();
         ui.connect_signals();
+        if !skip_update_check {
+            ui.schedule_startup_update_check();
+        }
 
         // Sidebar collapse/expand toggle click handler.
         let weak = Rc::downgrade(&ui);
@@ -2230,12 +2301,12 @@ impl Ui {
     }
 
     pub fn shutdown(&self) {
+        if let Some(cb) = self.on_quit.borrow().as_ref() {
+            cb();
+            return;
+        }
         {
             let mut st = self.state.borrow_mut();
-            let st = &mut *st;
-            if let Some(mirror) = st.mirror.as_mut() {
-                mirror.stop();
-            }
             if st.status.as_ref().is_some_and(|s| s.connected) {
                 st.last.last_connected = Some(lastdevice::now_secs());
                 if let Err(e) = lastdevice::save(&st.last) {
@@ -2243,8 +2314,25 @@ impl Ui {
                 }
             }
         }
-        self.files.shutdown();
+        if let Some(mirror) = self.mirror.borrow_mut().as_mut() {
+            mirror.stop();
+        }
+        self.files_svc.shutdown();
         self.cross.shutdown();
+        self.cast_svc.shutdown();
+    }
+
+    fn prepare_destroy(&self) {
+        self.apps.dispose();
+        self.files_svc.detach_view();
+        self.cast.detach();
+        if let Some(settings) = self.settings.borrow_mut().take() {
+            self.content_stack.remove(&settings.content_stack);
+            self.sidebar_stack.remove(&settings.sidebar_root);
+        }
+        *self.on_hide.borrow_mut() = None;
+        *self.on_watch_mirror.borrow_mut() = None;
+        *self.on_quit.borrow_mut() = None;
     }
 
     fn connect_signals(self: &Rc<Self>) {
@@ -2476,8 +2564,13 @@ impl Ui {
             if let Some(ui) = weak.upgrade() {
                 ui.save_window_prefs();
                 if prefs::load().window.hide_on_close {
-                    ui.window.set_visible(false);
-                    ui.refresh_tray();
+                    let cb = ui.on_hide.borrow().clone();
+                    if let Some(cb) = cb {
+                        cb();
+                    } else {
+                        ui.window.set_visible(false);
+                        ui.refresh_tray();
+                    }
                 } else {
                     ui.quit();
                 }
@@ -2549,7 +2642,7 @@ impl Ui {
     fn command_entries(&self) -> Vec<CommandEntry> {
         let (daemon_up, paired, connected, mirroring, display_name) = {
             let st = self.state.borrow();
-            let mirroring = st.mirror.as_ref().is_some_and(Mirror::running) || self.apps.mirror_session().is_some();
+            let mirroring = self.mirror.borrow().as_ref().is_some_and(Mirror::running) || self.apps.mirror_session().is_some();
             match &st.status {
                 None => (false, st.last.known(), false, mirroring, self.resolved_name(st.last.name.as_deref(), st.last.model.as_deref(), false)),
                 Some(s) => {
@@ -2627,8 +2720,17 @@ impl Ui {
             entries.push(CommandEntry::new("action:pair", "Pair a new phone…", "Setup", "Ctrl+Shift+P", "qr"));
         }
 
+        let casting_active = matches!(self.cast_svc.state(), CastState::Starting(_) | CastState::Casting);
+        entries.push(CommandEntry::new(
+            "action:cast",
+            if casting_active { "Stop casting to TV" } else { "Cast to TV (Miracast)" },
+            "Display",
+            "Miracast",
+            "tv cast screen wireless display",
+        ));
+
         entries.push(CommandEntry::new("action:prefs", "Open Settings", "Settings", "Ctrl+,", "preferences general"));
-        entries.push(CommandEntry::new("action:appearance", "Appearance & Night mode", "Settings", "", "theme dark light system sidebar compact"));
+        entries.push(CommandEntry::new("action:appearance", "Appearance & Night mode", "Settings", "", "theme dark light system"));
         entries.push(CommandEntry::new("action:service", "Service & Diagnostics", "Settings", "", "daemon smartconnectd cache icons config"));
         entries.push(CommandEntry::new("action:updates", "Check for Updates…", "Application", "GitHub", "software update release version changelog"));
         entries.push(CommandEntry::new("action:developer", "About Developer — Lalit mukesh (@Lalitmukesh69)", "Developer", "GitHub", "github bio berlin"));
@@ -2664,6 +2766,10 @@ impl Ui {
                 "action:mount" => {
                     self.switch_tab("files");
                     self.files.toggle_mount();
+                }
+                "action:cast" => {
+                    self.switch_tab("display");
+                    self.cast_svc.toggle();
                 }
                 "action:telemetry" => self.open_telemetry_dialog(),
                 "action:pair" => self.open_pair_dialog(),
@@ -2765,19 +2871,12 @@ impl Ui {
         crate::updater::present_update_dialog(&self.window, false);
     }
 
-    fn start_with_shared(self: &Rc<Self>, daemon_ctl: Rc<RefCell<Daemon>>, tray: Rc<RefCell<Option<tray::Tray>>>) {
-        *self.daemon_ctl.borrow_mut() = std::mem::take(&mut *daemon_ctl.borrow_mut());
-        let shared_tray = tray.borrow_mut().take();
-        let has_tray = shared_tray.is_some();
-        *self.tray.borrow_mut() = shared_tray;
+    fn start_with_shared(self: &Rc<Self>) {
+        let has_tray = self.tray.borrow().is_some();
         self.has_tray.set(has_tray);
         if let Some(settings) = self.settings.borrow().as_ref() {
             settings.set_has_tray(has_tray);
         }
-        self.start_periodic_tasks();
-    }
-
-    fn start_periodic_tasks(self: &Rc<Self>) {
         self.refresh_tray();
         let weak = Rc::downgrade(self);
         glib::timeout_add_seconds_local(60, move || {
@@ -2793,8 +2892,10 @@ impl Ui {
             }
             glib::ControlFlow::Continue
         });
+    }
 
-        // Non-intrusive background update check on startup
+    fn schedule_startup_update_check(self: &Rc<Self>) {
+        // Non-intrusive background update check on startup (once per session)
         if prefs::load().updates.auto_check {
             let weak_update = Rc::downgrade(self);
             glib::timeout_add_local_once(Duration::from_secs(5), move || {
@@ -2889,6 +2990,12 @@ impl Ui {
 
     fn toggle_window(self: &Rc<Self>) {
         if self.window.is_visible() {
+            self.save_window_prefs();
+            let cb = self.on_hide.borrow().clone();
+            if let Some(cb) = cb {
+                cb();
+                return;
+            }
             self.window.set_visible(false);
         } else {
             self.window.present();
@@ -2919,7 +3026,7 @@ impl Ui {
         self.sidebar_stack.set_visible(true);
         self.sidebar.set_compact(compact);
         if let Some(settings) = self.settings.borrow().as_ref() {
-            settings.set_compact_state(compact);
+            settings.set_compact(compact);
         }
         if persist {
             let mut p = prefs::load();
@@ -2953,7 +3060,6 @@ impl Ui {
         let s_chk = make_cb(&slot);
         let s_svc = make_cb(&slot);
         let s_dev = make_cb(&slot);
-        let s_cmp = make_cb(&slot);
         let s_toast = make_cb(&slot);
         let built = SettingsView::build(
             self.has_tray.get(),
@@ -2994,11 +3100,6 @@ impl Ui {
                         ui.open_developer_dialog();
                     }
                 }),
-                on_sidebar_compact: Box::new(move |compact| {
-                    if let Some(ui) = s_cmp.upgrade() {
-                        ui.sidebar.set_compact(compact);
-                    }
-                }),
                 on_toast: Box::new(move |msg| {
                     if let Some(ui) = s_toast.upgrade() {
                         ui.toast(msg);
@@ -3024,6 +3125,10 @@ impl Ui {
     fn close_settings(&self) {
         self.sidebar_stack.set_visible_child_name("workspace");
         self.content_stack.set_visible_child_name("workspace");
+        if let Some(settings) = self.settings.borrow_mut().take() {
+            self.content_stack.remove(&settings.content_stack);
+            self.sidebar_stack.remove(&settings.sidebar_root);
+        }
     }
 
     fn refresh_settings_diagnostics(&self) {
@@ -3211,6 +3316,7 @@ impl Ui {
         self.webcam.set_connected(false);
         self.cross.set_connected(false);
         self.files.set_connected(false);
+        self.cast_svc.set_phone_link(false, None, None);
         {
             let mut st = self.state.borrow_mut();
             st.status = None;
@@ -3255,15 +3361,20 @@ impl Ui {
         }
         self.remember_device();
         self.show_switcher(true);
-        let (connected, muted_known) = {
+        let (connected, pc_address, phone_name, muted_known) = {
             let st = self.state.borrow();
-            (st.status.as_ref().is_some_and(|s| s.connected), st.muted.is_some())
+            let s = st.status.as_ref();
+            let connected = s.is_some_and(|s| s.connected);
+            let pc_address = s.and_then(|s| s.pc_address.clone());
+            let phone_name = s.and_then(|s| s.name.clone().or_else(|| s.model.clone()));
+            (connected, pc_address, phone_name, st.muted.is_some())
         };
         self.apps.set_connected(connected);
         self.display.set_connected(connected);
         self.webcam.set_connected(connected);
         self.cross.set_connected(connected);
         self.files.set_connected(connected);
+        self.cast_svc.set_phone_link(connected, pc_address.as_deref(), phone_name.as_deref());
         self.root.set_visible_child_name("main");
         self.refresh_header_tab();
         if entering_main {
@@ -3335,7 +3446,7 @@ impl Ui {
         let mut st = self.state.borrow_mut();
         let busy = st.busy;
         let pending = st.mirror_pending;
-        let mirroring = st.mirror.as_ref().is_some_and(Mirror::running) || self.apps.mirror_session().is_some();
+        let mirroring = self.mirror.borrow().as_ref().is_some_and(Mirror::running) || self.apps.mirror_session().is_some();
         let Some(s) = st.status.clone() else { return };
         let last = st.last.clone();
         let p = &self.phone;
@@ -3355,7 +3466,7 @@ impl Ui {
             .filter(|_| state != PhoneState::Unpaired);
         if wall != st.wallpaper {
             st.wallpaper = wall.clone();
-            show_wallpaper(&p.wallpaper, &p.thumb_stack, wall.as_deref());
+            show_wallpaper(&p.wallpaper, &p.thumb_stack, wall.as_deref(), 76, 156);
         }
         drop(st);
         set_dimmed(&p.thumb_box, state != PhoneState::Connected);
@@ -3749,7 +3860,7 @@ impl Ui {
         let wall = last.wallpaper_path().map(str::to_owned);
         if wall != st.down_wallpaper {
             st.down_wallpaper = wall.clone();
-            show_wallpaper(&self.down.wallpaper, &self.down.wallpaper_stack, wall.as_deref());
+            show_wallpaper(&self.down.wallpaper, &self.down.wallpaper_stack, wall.as_deref(), 52, 76);
         }
     }
 
@@ -3807,7 +3918,7 @@ impl Ui {
             if st.mirror_pending {
                 return;
             }
-            if let Some(mirror) = st.mirror.as_mut().filter(|m| m.running()) {
+            if let Some(mirror) = self.mirror.borrow_mut().as_mut().filter(|m| m.running()) {
                 mirror.stop();
                 drop(st);
                 self.refresh_phone();
@@ -3837,19 +3948,23 @@ impl Ui {
 
     fn start_viewer(self: &Rc<Self>) {
         let started = {
-            let mut st = self.state.borrow_mut();
-            let mirror = st.mirror.get_or_insert_with(Mirror::viewer);
+            let mut slot = self.mirror.borrow_mut();
+            let mirror = slot.get_or_insert_with(Mirror::viewer);
             match mirror.start(&[]) {
                 Ok(()) => true,
                 Err(e) => {
-                    drop(st);
+                    drop(slot);
                     self.toast(&e);
                     false
                 }
             }
         };
         if started {
-            self.watch_mirror();
+            if let Some(cb) = self.on_watch_mirror.borrow().as_ref() {
+                cb();
+            } else {
+                self.watch_mirror();
+            }
         }
     }
 
@@ -3857,7 +3972,7 @@ impl Ui {
         let weak: Weak<Self> = Rc::downgrade(self);
         glib::timeout_add_local(Duration::from_millis(500), move || {
             let Some(ui) = weak.upgrade() else { return glib::ControlFlow::Break };
-            let exit = ui.state.borrow_mut().mirror.as_mut().and_then(Mirror::poll);
+            let exit = ui.mirror.borrow_mut().as_mut().and_then(Mirror::poll);
             match exit {
                 None => glib::ControlFlow::Continue,
                 Some(exit) => {
@@ -3882,10 +3997,10 @@ impl Ui {
         let connected = self.state.borrow().status.as_ref().is_some_and(|s| s.connected);
 
         let notifications: Vec<Notification> = {
-            let mut st = self.state.borrow_mut();
             let present: HashSet<&String> = raw.iter().map(|n| &n.key).collect();
-            st.dismissed.retain(|k| present.contains(k));
-            raw.iter().filter(|n| !st.dismissed.contains(&n.key)).cloned().collect()
+            let mut dismissed = self.dismissed.borrow_mut();
+            dismissed.retain(|k| present.contains(k));
+            raw.iter().filter(|n| !dismissed.contains(&n.key)).cloned().collect()
         };
 
         let count = notifications.len();
@@ -4072,18 +4187,18 @@ impl Ui {
     }
 
     fn dismiss_notification(self: &Rc<Self>, key: &str) {
-        self.state.borrow_mut().dismissed.insert(key.to_owned());
+        self.dismissed.borrow_mut().insert(key.to_owned());
         self.refresh_notifications();
     }
 
     fn clear_all_notifications(self: &Rc<Self>) {
         {
-            let mut st = self.state.borrow_mut();
-            let keys: Vec<String> = match &st.status {
-                Some(s) => s.notifications.iter().map(|n| n.key.clone()).collect(),
-                None => return,
-            };
-            st.dismissed.extend(keys);
+            let st = self.state.borrow();
+            let Some(s) = &st.status else { return };
+            let mut dismissed = self.dismissed.borrow_mut();
+            for n in &s.notifications {
+                dismissed.insert(n.key.clone());
+            }
         }
         self.refresh_notifications();
     }
@@ -4258,13 +4373,22 @@ fn tray_telemetry(
     })
 }
 
-/// Manages `--background` tray-only mode vs full window initialization. In `--background`, GTK
-/// CSS/widgets and child-page helpers stay unconstructed until the window or a UI route is opened.
+/// Manages `--background` tray-only mode vs full window initialization. In `--background` or
+/// when hidden to tray, GTK CSS/widgets stay torn down while file shares/mounts, mirror, and Cross
+/// Control continue running via headless service handles.
 pub struct AppController {
     app: adw::Application,
     hold: RefCell<Option<gio::ApplicationHoldGuard>>,
     daemon_ctl: Rc<RefCell<Daemon>>,
     tray: Rc<RefCell<Option<tray::Tray>>>,
+    files: Rc<MountService>,
+    cast: Rc<CastService>,
+    mirror: Rc<RefCell<Option<Mirror>>>,
+    cross: Rc<RefCell<Mirror>>,
+    dismissed: Rc<RefCell<HashSet<String>>>,
+    mirror_watching: Cell<bool>,
+    update_checked: Cell<bool>,
+    quitting: Cell<bool>,
     last: RefCell<LastDevice>,
     last_status: RefCell<Option<Status>>,
     starting: Cell<bool>,
@@ -4281,6 +4405,14 @@ impl AppController {
             hold: RefCell::default(),
             daemon_ctl: Rc::default(),
             tray: Rc::default(),
+            files: MountService::new(),
+            cast: CastService::new(),
+            mirror: Rc::default(),
+            cross: Rc::new(RefCell::new(Mirror::cross_control())),
+            dismissed: Rc::default(),
+            mirror_watching: Cell::new(false),
+            update_checked: Cell::new(false),
+            quitting: Cell::new(false),
             last: RefCell::new(lastdevice::load()),
             last_status: RefCell::default(),
             starting: Cell::new(false),
@@ -4350,13 +4482,75 @@ impl AppController {
         }
     }
 
+    fn watch_mirror(self: &Rc<Self>) {
+        if self.mirror_watching.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(500), move || {
+            let Some(ctrl) = weak.upgrade() else { return glib::ControlFlow::Break };
+            let exit = ctrl.mirror.borrow_mut().as_mut().and_then(Mirror::poll);
+            match exit {
+                None => {
+                    if ctrl.mirror.borrow().as_ref().is_none_or(|m| !m.running()) {
+                        ctrl.mirror_watching.set(false);
+                        return glib::ControlFlow::Break;
+                    }
+                    glib::ControlFlow::Continue
+                }
+                Some(exit) => {
+                    ctrl.mirror_watching.set(false);
+                    if let Some(ui) = ctrl.ui.borrow().as_ref() {
+                        if let Exit::Failed(msg) = exit {
+                            ui.toast(&msg);
+                        }
+                        ui.apps.poll_soon();
+                        ui.refresh_phone();
+                    }
+                    glib::ControlFlow::Break
+                }
+            }
+        });
+    }
+
     fn ensure_ui(self: &Rc<Self>) -> Rc<Ui> {
         if let Some(ui) = self.ui.borrow().as_ref() {
             return ui.clone();
         }
         (self.init_ui_theme)();
-        let ui = Ui::new(&self.app);
-        ui.start_with_shared(self.daemon_ctl.clone(), self.tray.clone());
+        let skip_update = self.update_checked.replace(true);
+        let ui = Ui::new_with_runtime(
+            &self.app,
+            RuntimeHandles {
+                daemon_ctl: self.daemon_ctl.clone(),
+                tray: self.tray.clone(),
+                files: self.files.clone(),
+                cast: self.cast.clone(),
+                mirror: self.mirror.clone(),
+                cross: self.cross.clone(),
+                dismissed: self.dismissed.clone(),
+            },
+            skip_update,
+        );
+        let weak = Rc::downgrade(self);
+        *ui.on_hide.borrow_mut() = Some(Rc::new(move || {
+            if let Some(ctrl) = weak.upgrade() {
+                ctrl.hide_ui();
+            }
+        }));
+        let weak = Rc::downgrade(self);
+        *ui.on_watch_mirror.borrow_mut() = Some(Rc::new(move || {
+            if let Some(ctrl) = weak.upgrade() {
+                ctrl.watch_mirror();
+            }
+        }));
+        let weak = Rc::downgrade(self);
+        *ui.on_quit.borrow_mut() = Some(Rc::new(move || {
+            if let Some(ctrl) = weak.upgrade() {
+                ctrl.quit_app();
+            }
+        }));
+        ui.start_with_shared();
         if let Some(status) = self.last_status.borrow().clone() {
             ui.apply_status(status);
         } else if self.starting.get() {
@@ -4365,6 +4559,61 @@ impl AppController {
         *self.ui.borrow_mut() = Some(ui.clone());
         self.hold.borrow_mut().take();
         ui
+    }
+
+    fn hide_ui(self: &Rc<Self>) {
+        // Hold application before destroying the window so GApplication does not exit.
+        *self.hold.borrow_mut() = Some(self.app.hold());
+        let Some(ui) = self.ui.borrow_mut().take() else { return };
+        let (status, last) = {
+            let mut st = ui.state.borrow_mut();
+            (st.status.take(), st.last.clone())
+        };
+        *self.last.borrow_mut() = last;
+        if let Some(status) = status {
+            self.was_connected.set(status.connected);
+            *self.last_status.borrow_mut() = Some(status);
+        }
+        let window = ui.window.clone();
+        ui.prepare_destroy();
+        drop(ui);
+        window.destroy();
+        icons::clear_caches();
+        crate::theme::trim_hidden();
+        // SAFETY: safe glibc call that returns freed heap arenas back to the kernel.
+        unsafe { libc::malloc_trim(0) };
+        self.refresh_tray();
+    }
+
+    fn quit_app(&self) {
+        if self.quitting.replace(true) {
+            return;
+        }
+        self.teardown_services();
+        self.daemon_ctl.borrow_mut().stop();
+        self.hold.borrow_mut().take();
+        self.app.quit();
+    }
+
+    fn teardown_services(&self) {
+        if let Some(ui) = self.ui.borrow().as_ref() {
+            ui.save_window_prefs();
+            if ui.state.borrow().status.as_ref().is_some_and(|s| s.connected) {
+                let mut last = ui.state.borrow().last.clone();
+                last.last_connected = Some(lastdevice::now_secs());
+                let _ = lastdevice::save(&last);
+            }
+        } else if self.was_connected.replace(false) {
+            let mut last = self.last.borrow_mut();
+            last.last_connected = Some(lastdevice::now_secs());
+            let _ = lastdevice::save(&last);
+        }
+        if let Some(mirror) = self.mirror.borrow_mut().as_mut() {
+            mirror.stop();
+        }
+        self.files.shutdown();
+        self.cross.borrow_mut().stop();
+        self.cast.shutdown();
     }
 
     fn tray_state(&self) -> tray::State {
@@ -4403,16 +4652,17 @@ impl AppController {
                 }
                 self.was_connected.set(status.connected);
                 let connected = status.connected;
+                let pc_address = status.pc_address.clone();
+                let phone_name = status.name.clone().or_else(|| status.model.clone());
                 *self.last_status.borrow_mut() = Some(*status);
+                self.files.set_connected(connected);
+                self.cast.set_phone_link(connected, pc_address.as_deref(), phone_name.as_deref());
                 self.refresh_tray();
-                // Keep SFTP folder sharing / auto-mount active even before the window opens.
-                let files_prefs = prefs::load().files;
-                if connected && (files_prefs.share || files_prefs.auto_mount) {
-                    let _ = self.ensure_ui();
-                }
             }
             Event::Down => {
                 *self.last_status.borrow_mut() = None;
+                self.files.set_connected(false);
+                self.cast.set_phone_link(false, None, None);
                 if self.was_connected.replace(false) {
                     let mut last = self.last.borrow_mut();
                     last.last_connected = Some(lastdevice::now_secs());
@@ -4437,16 +4687,7 @@ impl AppController {
             return;
         }
         match command {
-            tray::Command::Quit => {
-                if self.was_connected.replace(false) {
-                    let mut last = self.last.borrow_mut();
-                    last.last_connected = Some(lastdevice::now_secs());
-                    let _ = lastdevice::save(&last);
-                }
-                self.daemon_ctl.borrow_mut().stop();
-                self.hold.borrow_mut().take();
-                self.app.quit();
-            }
+            tray::Command::Quit => self.quit_app(),
             tray::Command::Connect => {
                 gio::spawn_blocking(|| {
                     let _ = daemon::command("connect");
@@ -4465,12 +4706,8 @@ impl AppController {
     }
 
     pub fn shutdown(&self) {
-        if let Some(ui) = self.ui.borrow().as_ref() {
-            ui.shutdown();
-        } else if self.was_connected.replace(false) {
-            let mut last = self.last.borrow_mut();
-            last.last_connected = Some(lastdevice::now_secs());
-            let _ = lastdevice::save(&last);
+        if !self.quitting.replace(true) {
+            self.teardown_services();
         }
     }
 }
