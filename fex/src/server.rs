@@ -34,7 +34,7 @@ use crate::frame::{self, FileEntry, Frame, Kind, Name, SendRequest, Status, Vers
 use crate::zip;
 
 /// A transfer nobody picked up within this long is dropped.
-const OFFER_TTL: Duration = Duration::from_secs(120);
+pub const OFFER_TTL: Duration = Duration::from_secs(120);
 /// How long each step of the WebSocket exchange may take.
 const STEP_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long the receiver may take between accepting and reporting the outcome.
@@ -131,6 +131,15 @@ impl Registry {
     pub fn has_offers(&self) -> bool {
         self.offers.lock().unwrap().iter().any(|o| o.created.elapsed() < OFFER_TTL)
     }
+
+    /// Drops transfers whose offer TTL expired (e.g. phone never pulled the clipboard image).
+    pub fn prune_expired(&self) {
+        let mut offers = self.offers.lock().unwrap();
+        offers.retain(|o| o.created.elapsed() < OFFER_TTL);
+        if offers.is_empty() {
+            offers.shrink_to(0);
+        }
+    }
 }
 
 /// Runs the control WebSocket for the newest offer: version negotiation, the `sendRequest`, then
@@ -220,9 +229,9 @@ async fn wait_ack<S: AsyncRead + AsyncWrite + Unpin>(ws: &mut WebSocketStream<S>
     }
 }
 
-/// The HTTP/1.1 response for a `GET /download?taskId=…` request `target`: the transfer's zip, or
-/// (like the phone's server) `200 text/plain` naming an unknown task.
-pub fn download_response(registry: &Registry, target: &str) -> Vec<u8> {
+/// Header and optional matching transfer for `GET /download?taskId=…` so callers can stream
+/// `&transfer.zip` without copying the zip into a temporary HTTP response buffer.
+pub fn download_parts(registry: &Registry, target: &str) -> (Vec<u8>, Option<Arc<Transfer>>) {
     let task = target
         .split_once('?')
         .map(|(_, q)| q)
@@ -233,20 +242,31 @@ pub fn download_response(registry: &Registry, target: &str) -> Vec<u8> {
     match registry.find(task) {
         Some(t) => {
             info!(task = %t.task_id, bytes = t.zip.len(), "fex: the phone is downloading our offer");
-            let mut out = format!(
+            let head = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nAccept-Ranges: none\r\nConnection: close\r\n\r\n",
                 t.zip.len()
             )
             .into_bytes();
-            out.extend_from_slice(&t.zip);
-            out
+            (head, Some(t))
         }
         None => {
             let body = format!("download -> taskId {task} does not exist!");
-            format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
-                .into_bytes()
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                .into_bytes();
+            (head, None)
         }
     }
+}
+
+/// The HTTP/1.1 response for a `GET /download?taskId=…` request `target`: the transfer's zip, or
+/// (like the phone's server) `200 text/plain` naming an unknown task.
+pub fn download_response(registry: &Registry, target: &str) -> Vec<u8> {
+    let (mut head, transfer) = download_parts(registry, target);
+    if let Some(t) = transfer {
+        head.reserve_exact(t.zip.len());
+        head.extend_from_slice(&t.zip);
+    }
+    head
 }
 
 #[cfg(test)]

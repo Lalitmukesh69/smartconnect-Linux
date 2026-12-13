@@ -104,11 +104,30 @@ pub fn is_safe_icon_name(name: &str) -> bool {
         && name.to_ascii_lowercase().ends_with(".png")
 }
 
+fn file_equals(path: &Path, data: &[u8]) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = File::open(path) else { return false };
+    if f.metadata().ok().map(|m| m.len()) != Some(data.len() as u64) {
+        return false;
+    }
+    let mut buf = [0u8; 8192];
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let want = (data.len() - pos).min(buf.len());
+        let Ok(n) = f.read(&mut buf[..want]) else { return false };
+        if n == 0 || buf[..n] != data[pos..pos + n] {
+            return false;
+        }
+        pos += n;
+    }
+    true
+}
+
 /// Writes `data` to `dir/name` unless the file already holds exactly that; returns whether it
 /// wrote. The new content goes to a hidden temp file in `dir` and is renamed over the target.
 pub fn write_if_changed(dir: &Path, name: &str, data: &[u8]) -> Result<bool> {
     let path = dir.join(name);
-    if std::fs::read(&path).is_ok_and(|old| old == data) {
+    if file_equals(&path, data) {
         return Ok(false);
     }
     let tmp = dir.join(format!(".{name}.{}.part", std::process::id()));
@@ -166,8 +185,25 @@ pub async fn fetch(host: IpAddr, advert: &AppListAdvert, dir: &Path) -> Result<R
     let expected = advert.icon_names();
     let dir = dir.to_owned();
     tokio::task::spawn_blocking(move || {
-        let entries = zip::read_all(&pulled.archive)?;
-        store(&entries, &expected, &dir)
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let mut report = Report::default();
+        let mut seen = BTreeSet::new();
+        zip::visit_all(&pulled.archive, |name, data| {
+            if !is_safe_icon_name(name) || !data.starts_with(PNG_MAGIC) {
+                report.skipped += 1;
+                return Ok(());
+            }
+            if write_if_changed(&dir, name, data)? {
+                report.written += 1;
+            } else {
+                report.unchanged += 1;
+            }
+            report.icons += 1;
+            seen.insert(name.to_owned());
+            Ok(())
+        })?;
+        report.missing = expected.into_iter().filter(|n| !seen.contains(n)).collect();
+        Ok(report)
     })
     .await
     .context("icon writer task")?

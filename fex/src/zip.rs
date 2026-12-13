@@ -53,8 +53,12 @@ pub fn crc32(data: &[u8]) -> u32 {
     !data.iter().fold(!0u32, |c, &b| TABLE[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8))
 }
 
-/// Every file entry (directories skipped), in central-directory order.
-pub fn read_all(archive: &[u8]) -> Result<Vec<Entry>> {
+/// Visits every file entry (directories skipped), in central-directory order, passing borrowed slices
+/// for Stored entries (avoiding duplicating an archive of precompressed PNGs).
+pub fn visit_all<F>(archive: &[u8], mut f: F) -> Result<()>
+where
+    F: FnMut(&str, &[u8]) -> Result<()>,
+{
     // End of central directory: 22 bytes + up to 64 KiB of comment, searched from the end.
     if archive.len() < 22 {
         bail!("zip: too short");
@@ -74,7 +78,6 @@ pub fn read_all(archive: &[u8]) -> Result<Vec<Entry>> {
         bail!("zip: too many entries");
     }
     let mut at = cd_offset as usize;
-    let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         if u32_at(archive, at)? != CDH_SIG {
             bail!("zip: bad central directory header at {at}");
@@ -89,7 +92,7 @@ pub fn read_all(archive: &[u8]) -> Result<Vec<Entry>> {
         let comment_len = u16_at(archive, at + 32)? as usize;
         let local = u32_at(archive, at + 42)? as usize;
         let name_bytes = archive.get(at + 46..at + 46 + name_len).context("zip: truncated name")?;
-        let name = String::from_utf8_lossy(name_bytes).into_owned();
+        let name = String::from_utf8_lossy(name_bytes);
         at += 46 + name_len + extra_len + comment_len;
 
         if name.ends_with('/') {
@@ -109,25 +112,40 @@ pub fn read_all(archive: &[u8]) -> Result<Vec<Entry>> {
         }
         let start = local + 30 + u16_at(archive, local + 26)? as usize + u16_at(archive, local + 28)? as usize;
         let raw = archive.get(start..start + csize).with_context(|| format!("zip: {name} runs past the end"))?;
-        let data = match method {
+        match method {
             METHOD_STORE => {
                 if csize != usize_ {
                     bail!("zip: stored entry {name} has mismatched sizes");
                 }
-                raw.to_vec()
+                if crc32(raw) != crc {
+                    bail!("zip: CRC mismatch in {name}");
+                }
+                f(&name, raw)?;
             }
-            METHOD_DEFLATE => miniz_oxide::inflate::decompress_to_vec_with_limit(raw, usize_)
-                .map_err(|e| anyhow::anyhow!("zip: inflating {name}: {e:?}"))?,
+            METHOD_DEFLATE => {
+                let data = miniz_oxide::inflate::decompress_to_vec_with_limit(raw, usize_)
+                    .map_err(|e| anyhow::anyhow!("zip: inflating {name}: {e:?}"))?;
+                if data.len() != usize_ {
+                    bail!("zip: {name} is {} bytes, expected {usize_}", data.len());
+                }
+                if crc32(&data) != crc {
+                    bail!("zip: CRC mismatch in {name}");
+                }
+                f(&name, &data)?;
+            }
             m => bail!("zip: {name} uses unsupported compression method {m}"),
-        };
-        if data.len() != usize_ {
-            bail!("zip: {name} is {} bytes, expected {usize_}", data.len());
         }
-        if crc32(&data) != crc {
-            bail!("zip: CRC mismatch in {name}");
-        }
-        out.push(Entry { name, data });
     }
+    Ok(())
+}
+
+/// Every file entry (directories skipped), in central-directory order.
+pub fn read_all(archive: &[u8]) -> Result<Vec<Entry>> {
+    let mut out = Vec::new();
+    visit_all(archive, |name, data| {
+        out.push(Entry { name: name.to_owned(), data: data.to_vec() });
+        Ok(())
+    })?;
     Ok(out)
 }
 

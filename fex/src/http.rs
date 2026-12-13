@@ -70,6 +70,9 @@ where
     if length.is_some_and(|l| l > max_body) {
         bail!("HTTP body of {} bytes is over the {max_body}-byte limit", length.unwrap_or_default());
     }
+    if let Some(l) = length {
+        body.reserve(l.saturating_sub(body.len()));
+    }
     loop {
         if length.is_some_and(|l| body.len() >= l) {
             break;
