@@ -16,6 +16,7 @@
 - **Clipboard Sync**: Two-way plain-text sync over Wayland (`wl-clipboard`) or Xwayland/GNOME, filtering password-manager entries.
 - **Screen Mirroring & App Streaming**: Low-latency WebRTC H.264 full-screen mirroring or individual Android app windows with mouse and keyboard input.
 - **Wireless Second Display**: Extend or duplicate your Linux desktop onto your Motorola phone or tablet (supports GNOME, KDE Plasma, Hyprland, sway, and niri with `vkms`), with touch and on-screen keyboard support.
+- **Cast to TV (Miracast)**: Wirelessly cast your PC screen to a Miracast TV via GNOME Network Displays (native or Flatpak) from the Display tab or `Ctrl+K`, with automatic Wi-Fi P2P conflict warnings to protect active phone links.
 - **Cross Control**: Move your Linux cursor and keyboard seamlessly across a screen edge onto your phone screen.
 - **Phone Camera as Linux Webcam**: Expose the phone's front or rear camera (with live lens switch, torch, and zoom controls) via `v4l2loopback` (`/dev/video*`) or native PipeWire camera node (`"Phone Camera (Smart Connect)"`) for Zoom, Meet, Teams, OBS, Firefox, and Chromium.
 - **Files & Storage Sharing**: Mount `/sdcard` in user space at `~/Phone` (FUSE over NFSv3/mTLS) and share a local PC folder back to the phone.

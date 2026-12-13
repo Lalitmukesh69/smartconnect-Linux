@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="color-scheme" content="light">
     <meta name="theme-color" content="#ffffff">
-    <title>Install Smart Connect for Linux (v0.3.0): Motorola Ready For &amp; Smart Connect Companion</title>
+    <title>Install Smart Connect for Linux (v0.4.0): Motorola Ready For &amp; Smart Connect Companion</title>
     <meta name="description"
         content="Official setup guide for Smart Connect for Linux, the open-source Motorola Ready For and Smart Connect companion for Wayland and X11. Mirror apps, extend displays, share mouse control, use your phone camera as a webcam, and sync notifications on Fedora, Ubuntu, Debian, and Arch.">
     <meta name="keywords"
@@ -20,7 +20,7 @@
     <!-- Open Graph / Facebook / Discord / LinkedIn -->
     <meta property="og:locale" content="en_US">
     <meta property="og:type" content="website">
-    <meta property="og:title" content="Install Smart Connect for Linux (v0.3.0)">
+    <meta property="og:title" content="Install Smart Connect for Linux (v0.4.0)">
     <meta property="og:description"
         content="Open-source Motorola Smart Connect and Ready For companion for Linux (Wayland &amp; X11). Screen mirroring, wireless display, Cross Control, webcam, files, and notifications on Fedora, Ubuntu, Debian, and Arch.">
     <meta property="og:url" content="https://lalitmukesh69.github.io/smartconnect-Linux/">
@@ -33,7 +33,7 @@
 
     <!-- Twitter / X -->
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Install Smart Connect for Linux (v0.3.0)">
+    <meta name="twitter:title" content="Install Smart Connect for Linux (v0.4.0)">
     <meta name="twitter:description"
         content="Open-source Motorola Smart Connect and Ready For companion for Linux. Screen mirroring, wireless display, Cross Control, webcam, and file sharing on Fedora, Ubuntu, and Arch.">
     <meta name="twitter:image" content="https://lalitmukesh69.github.io/smartconnect-Linux/og-image.png">
@@ -64,12 +64,12 @@
                 "alternateName": ["Motorola Smart Connect for Linux", "Ready For Linux"],
                 "operatingSystem": "Linux (Fedora, Ubuntu, Debian, Arch Linux)",
                 "applicationCategory": "UtilitiesApplication",
-                "softwareVersion": "0.3.0",
+                "softwareVersion": "0.4.0",
                 "url": "https://lalitmukesh69.github.io/smartconnect-Linux/",
                 "downloadUrl": "https://github.com/Lalitmukesh69/smartconnect-Linux/releases/latest",
                 "license": "https://www.gnu.org/licenses/gpl-3.0.html",
                 "image": "https://lalitmukesh69.github.io/smartconnect-Linux/og-image.png",
-                "featureList": "Screen mirroring, individual app streaming, wireless second display, Cross Control mouse and keyboard sharing, phone camera as PipeWire or v4l2loopback webcam, FUSE phone file mount, PC folder sharing, notification sync with quick reply, two-way clipboard sync",
+                "featureList": "Screen mirroring, individual app streaming, wireless second display, Cast to TV (Miracast via GNOME Network Displays), Cross Control mouse and keyboard sharing, phone camera as PipeWire or v4l2loopback webcam, FUSE phone file mount, PC folder sharing, notification sync with quick reply, two-way clipboard sync",
                 "description": "Native Rust and GTK4 Linux desktop companion for the stock Motorola Smart Connect (Ready For) Android app.",
                 "offers": {
                     "@type": "Offer",
@@ -138,7 +138,7 @@
                         "name": "Which Linux distributions and Wayland compositors are supported?",
                         "acceptedAnswer": {
                             "@type": "Answer",
-                            "text": "Source installation is documented for Fedora, Ubuntu, Debian, and Arch Linux, plus local Flatpak and AppImage builds. GNOME, KDE Plasma, Hyprland, sway, and niri are supported across Wayland."
+                            "text": "Source installation is documented for Fedora, Ubuntu, Debian, and Arch Linux, plus prebuilt Flatpak, Fedora RPM, and Arch Linux release packages. GNOME, KDE Plasma, Hyprland, sway, and niri are supported across Wayland."
                         }
                     },
                     {
@@ -825,7 +825,7 @@
 
     <header>
         <div class="bar-in">
-            <a class="brand" href="#overview">Smart Connect for Linux<span>v0.3.0</span></a>
+            <a class="brand" href="#overview">Smart Connect for Linux<span>v0.4.0</span></a>
             <a class="gh" href="https://github.com/Lalitmukesh69/smartconnect-Linux" target="_blank"
                 rel="noopener noreferrer">GitHub</a>
         </div>
@@ -850,7 +850,7 @@
         <main id="main">
             <section id="overview" style="padding-top:0">
                 <h1>Install Smart Connect for Linux</h1>
-                <p class="lead">Connect your Motorola phone (Smart Connect or Ready For) to Linux on Wayland or X11 for notifications, clipboard sync, app streaming, wireless second display, Cross Control, webcam, and file sharing.</p>
+                <p class="lead">Connect your Motorola phone (Smart Connect or Ready For) to Linux on Wayland or X11 for notifications, clipboard sync, app streaming, wireless second display, Cast to TV, Cross Control, webcam, and file sharing.</p>
                 <p class="note phone-only">Reading this on your phone? Open this page on your Linux PC so you can copy
                     commands straight into the terminal.</p>
                 <h3>Before you start</h3>
@@ -1038,12 +1038,39 @@ cd smartconnect-Linux
                             <div class="top"><span>Terminal · download, verify, make executable</span><button
                                     class="copy" type="button">Copy</button></div>
                             <pre tabindex="0"><code>curl -fsSL -o ~/.local/bin/smartconnect-gui \
-  https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.3.0/smartconnect-gui
-echo "af4ab2fa7cc66ca2e7759185d310a3506e10a606e58981876531172f20a6263c  $HOME/.local/bin/smartconnect-gui" | sha256sum -c -
+  https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.4.0/smartconnect-gui
+echo "dbb56b83ba243def139a6b7d893dcc26a45acacb59cf4d2d60273342bc0064f5  $HOME/.local/bin/smartconnect-gui" | sha256sum -c -
 chmod +x ~/.local/bin/smartconnect-gui</code></pre>
                         </div>
                         <p class="mut">The second command should print <code>OK</code>. If it doesn't, delete the file
                             and download it again.</p>
+                    </div>
+                </details>
+                <details>
+                    <summary>Alternative: prebuilt packages (Flatpak, Fedora RPM, Arch Linux)</summary>
+                    <div>
+                        <p class="mut">Download prebuilt <code>v0.4.0</code> release packages from GitHub Releases and verify their SHA-256 checksums before installing.</p>
+                        <div class="code" data-for="fedora">
+                            <div class="top"><span>Terminal · Fedora 44 RPM</span><button class="copy" type="button">Copy</button></div>
+                            <pre tabindex="0"><code>curl -fsSLO https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.4.0/smartconnect-linux-0.4.0-1.fc44.x86_64.rpm
+echo "adfc8fe20b846d74bbbc4b89af12cf2e2fa34586f8f1ffd68c5972f21401fb51  smartconnect-linux-0.4.0-1.fc44.x86_64.rpm" | sha256sum -c -
+sudo dnf install ./smartconnect-linux-0.4.0-1.fc44.x86_64.rpm
+systemctl --user enable --now smartconnectd</code></pre>
+                        </div>
+                        <div class="code" data-for="arch">
+                            <div class="top"><span>Terminal · Arch Linux package</span><button class="copy" type="button">Copy</button></div>
+                            <pre tabindex="0"><code>curl -fsSLO https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.4.0/smartconnect-linux-0.4.0-1-x86_64.pkg.tar.zst
+echo "bfddee6f3d68be64bd2d668d580ebcba7403b48aaf04329a70cdadfd08a800f4  smartconnect-linux-0.4.0-1-x86_64.pkg.tar.zst" | sha256sum -c -
+sudo pacman -U ./smartconnect-linux-0.4.0-1-x86_64.pkg.tar.zst
+systemctl --user enable --now smartconnectd</code></pre>
+                        </div>
+                        <div class="code">
+                            <div class="top"><span>Terminal · Flatpak bundle (any distro)</span><button class="copy" type="button">Copy</button></div>
+                            <pre tabindex="0"><code>curl -fsSLO https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.4.0/Smart_Connect-0.4.0-x86_64.flatpak
+echo "b5a83c1e44c36d6f94fd8f9dfbb1f96713ef3b459fd4869fa4dfd9d478bd8b7a  Smart_Connect-0.4.0-x86_64.flatpak" | sha256sum -c -
+flatpak install --user ./Smart_Connect-0.4.0-x86_64.flatpak
+flatpak run dev.smartconnect.Linux</code></pre>
+                        </div>
                     </div>
                 </details>
                 <label class="done"><input type="checkbox" data-done="2">I've finished this step</label>
@@ -1114,6 +1141,8 @@ sudo ufw reload</code></pre>
                     <dd>Mirror your full Motorola phone screen or launch individual Android apps in separate Linux desktop windows over WebRTC.</dd>
                     <dt>Wireless second display</dt>
                     <dd>Extend or duplicate your Linux desktop onto your phone or tablet on GNOME, KDE Plasma, Hyprland, sway, or niri (<code>vkms</code>), with touch and on-screen keyboard support.</dd>
+                    <dt>Cast to TV (Miracast)</dt>
+                    <dd>Cast your PC screen wirelessly to a Miracast TV via GNOME Network Displays from the Display tab or <kbd>Ctrl</kbd> + <kbd>K</kbd>, with automatic Wi-Fi P2P checks to protect active phone connections.</dd>
                     <dt>Shared mouse and keyboard (Cross Control)</dt>
                     <dd>Move your Linux pointer smoothly past a screen edge onto your phone screen and type there.</dd>
                     <dt>Phone camera as a Linux webcam</dt>
@@ -1301,7 +1330,7 @@ update-desktop-database -q ~/.local/share/applications 2&gt;/dev/null || true</c
                 var fwd = q('firewalld'), ufw = q('ufw');
                 var head = { fedora: 'Open TCP port 52020 (TLS WebSocket) and mDNS in firewalld:', ubuntu: 'Open TCP port 52020 (TLS WebSocket) and UDP port 5353 (mDNS) in ufw:', arch: 'Open TCP port 52020 (TLS WebSocket) and mDNS in the active firewall (if firewalld or ufw is enabled):' }[d];
                 var fw = { fedora: 'firewall-cmd --get-active-zones\n' + fwd, ubuntu: ufw, arch: '- For firewalld:\nfirewall-cmd --get-active-zones\n' + fwd + '\n- For ufw:\n' + ufw }[d];
-                return ['Install and set up "Smart Connect for Linux" (v0.3.0) on this Linux machine by running the exact commands below in order. Confirm before running sudo commands if needed, and stop to report any error.', '',
+                return ['Install and set up "Smart Connect for Linux" (v0.4.0) on this Linux machine by running the exact commands below in order. Confirm before running sudo commands if needed, and stop to report any error.', '',
                     '1. Install prerequisites and Rust toolchain (' + names[d] + '):', cmds(d, 'prereq')[0].textContent, '',
                     '2. Enable mDNS discovery and Bluetooth:', one('svc'), '',
                     '3. Clone and run the automated source installer:', one('install'), '',
