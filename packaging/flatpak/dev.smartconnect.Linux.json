@@ -32,6 +32,7 @@
     "--talk-name=org.freedesktop.portal.Desktop",
     "--talk-name=org.freedesktop.portal.Fcitx",
     "--talk-name=org.freedesktop.Notifications",
+    "--talk-name=org.freedesktop.Flatpak",
     "--filesystem=xdg-run/pipewire-0",
     "--filesystem=xdg-download",
     "--filesystem=xdg-pictures",
