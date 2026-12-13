@@ -569,20 +569,9 @@ pub fn present_telemetry_dialog(parent: &impl IsA<gtk::Widget>, rows: &[(&str, S
 const GITHUB_LOGIN: &str = "Lalitmukesh69";
 const DEVELOPER_AVATAR_BYTES: &[u8] = include_bytes!("../assets/developer-avatar.jpg");
 
-thread_local! {
-    static CACHED_DEVELOPER_AVATAR: RefCell<Option<gdk::Texture>> = const { RefCell::new(None) };
-}
-
 fn developer_avatar_texture() -> Option<gdk::Texture> {
-    CACHED_DEVELOPER_AVATAR.with(|cell| {
-        if let Some(tex) = cell.borrow().as_ref() {
-            return Some(tex.clone());
-        }
-        let bytes = glib::Bytes::from_static(DEVELOPER_AVATAR_BYTES);
-        let tex = gdk::Texture::from_bytes(&bytes).ok()?;
-        *cell.borrow_mut() = Some(tex.clone());
-        Some(tex)
-    })
+    let bytes = glib::Bytes::from_static(DEVELOPER_AVATAR_BYTES);
+    gdk::Texture::from_bytes(&bytes).ok()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

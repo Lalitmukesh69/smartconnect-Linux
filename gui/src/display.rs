@@ -406,22 +406,67 @@ struct Running {
 }
 
 /// Every running process of the helper `name`, ours or not. Matches the kernel's short command
-/// name first (cheap, at most 15 bytes), then argv[0], or argv[1] for a script run by an interpreter.
+/// name first (cheap, at most 15 bytes), reusing one path buffer and stack buffer so 500 ms
+/// polling allocates nothing for non-matching OS processes.
 fn running_sessions(name: &str) -> Vec<Running> {
+    use std::io::Read;
     let comm: String = name.chars().take(15).collect();
+    let comm_bytes = comm.as_bytes();
     let mut found = Vec::new();
     let Ok(dir) = std::fs::read_dir("/proc") else { return found };
+    let mut proc_path = PathBuf::from("/proc");
+    let mut comm_buf = [0u8; 32];
+    let mut cmd_buf = Vec::new();
     for entry in dir.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
-        if std::fs::read_to_string(entry.path().join("comm")).map_or(true, |c| c.trim_end() != comm) {
+        let fname = entry.file_name();
+        let Some(pid_str) = fname.to_str() else { continue };
+        let Ok(pid) = pid_str.parse::<u32>() else { continue };
+        proc_path.clear();
+        proc_path.push("/proc");
+        proc_path.push(pid_str);
+        proc_path.push("comm");
+        let Ok(mut cf) = std::fs::File::open(&proc_path) else { continue };
+        let Ok(n) = cf.read(&mut comm_buf) else { continue };
+        let mut slice = &comm_buf[..n];
+        while slice.last().is_some_and(|b| b.is_ascii_whitespace()) {
+            slice = &slice[..slice.len() - 1];
+        }
+        if slice != comm_bytes {
             continue;
         }
-        // Empty for a zombie, which then counts as gone.
-        let Ok(raw) = std::fs::read(entry.path().join("cmdline")) else { continue };
-        let args: Vec<String> = raw.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
-        let is_us = |a: &String| Path::new(a).file_name().and_then(|f| f.to_str()) == Some(name);
-        if let Some(i) = args.iter().take(2).position(is_us) {
-            let rest: Vec<String> = args[i + 1..].iter().filter(|a| !a.is_empty()).cloned().collect();
+        proc_path.pop();
+        proc_path.push("cmdline");
+        let Ok(mut mf) = std::fs::File::open(&proc_path) else { continue };
+        cmd_buf.clear();
+        if mf.read_to_end(&mut cmd_buf).is_err() {
+            continue;
+        }
+        let mut iter = cmd_buf.split(|b| *b == 0);
+        let is_us = |raw: &[u8]| {
+            std::str::from_utf8(raw)
+                .ok()
+                .and_then(|s| Path::new(s).file_name()?.to_str())
+                == Some(name)
+        };
+        let a0 = iter.next();
+        let a1 = iter.next();
+        let matched = if a0.is_some_and(is_us) {
+            Some(0)
+        } else if a1.is_some_and(is_us) {
+            Some(1)
+        } else {
+            None
+        };
+        if let Some(pos) = matched {
+            let mut rest = Vec::new();
+            if pos == 0 {
+                if let Some(r) = a1.filter(|r| !r.is_empty()) {
+                    rest.push(String::from_utf8_lossy(r).into_owned());
+                }
+            }
+            for r in iter.filter(|r| !r.is_empty()) {
+                rest.push(String::from_utf8_lossy(r).into_owned());
+            }
             found.push(Running { pid, args: rest });
         }
     }
@@ -555,26 +600,33 @@ fn parse_log(text: &str) -> LogState {
     s
 }
 
-/// The log, or its first line plus the last 256 KiB when it is large.
+/// The log, or its first line plus the last 256 KiB when it is large (single allocation).
 fn read_log(path: &Path) -> Option<String> {
     const TAIL: u64 = 256 * 1024;
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     let mut buf = Vec::new();
     if len <= 2 * TAIL {
+        buf.reserve_exact(len as usize);
         f.read_to_end(&mut buf).ok()?;
     } else {
         let mut head = [0u8; 64];
         let n = f.read(&mut head).ok()?;
-        buf.extend_from_slice(head[..n].split(|b| *b == b'\n').next().unwrap_or_default());
+        let first_len = head[..n].iter().position(|b| *b == b'\n').unwrap_or(n);
+        buf.reserve_exact(first_len + 1 + TAIL as usize);
+        buf.extend_from_slice(&head[..first_len]);
         buf.push(b'\n');
+        let tail_start = buf.len();
         f.seek(SeekFrom::Start(len - TAIL)).ok()?;
-        let mut tail = Vec::new();
-        f.read_to_end(&mut tail).ok()?;
-        let start = tail.iter().position(|b| *b == b'\n').map_or(0, |i| i + 1);
-        buf.extend_from_slice(&tail[start..]);
+        f.read_to_end(&mut buf).ok()?;
+        if let Some(nl) = buf[tail_start..].iter().position(|b| *b == b'\n') {
+            buf.drain(tail_start..tail_start + nl + 1);
+        }
     }
-    Some(String::from_utf8_lossy(&buf).into_owned())
+    Some(match String::from_utf8(buf) {
+        Ok(s) => s,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    })
 }
 
 type Stamp = (u64, SystemTime);

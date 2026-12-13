@@ -209,7 +209,7 @@ pub struct CrossControlPage {
     status: gtk::Label,
     canvas: gtk::DrawingArea,
     position: gtk::Label,
-    cross: RefCell<Mirror>,
+    cross: Rc<RefCell<Mirror>>,
     layout: Cell<Layout>,
     /// The phone is drawn on its side: a display session runs with the phone held landscape.
     landscape: Cell<bool>,
@@ -274,7 +274,16 @@ fn mode_card(kind: IconKind, title: &str, subtitle: &str) -> (gtk::ToggleButton,
 }
 
 impl CrossControlPage {
+    #[allow(dead_code)]
     pub fn build(toasts: &adw::ToastOverlay, display: Rc<DisplayPage>) -> (Rc<Self>, gtk::Widget, gtk::Widget) {
+        Self::build_with_runner(toasts, display, Rc::new(RefCell::new(Mirror::cross_control())))
+    }
+
+    pub fn build_with_runner(
+        toasts: &adw::ToastOverlay,
+        display: Rc<DisplayPage>,
+        cross: Rc<RefCell<Mirror>>,
+    ) -> (Rc<Self>, gtk::Widget, gtk::Widget) {
         let (header, _, _) = page_header("Display", "Cross Control Studio", None::<&gtk::Widget>);
 
         let notice = notice_banner(
@@ -385,7 +394,7 @@ impl CrossControlPage {
             status,
             canvas,
             position,
-            cross: RefCell::new(Mirror::cross_control()),
+            cross,
             layout: Cell::new(layout),
             landscape: Cell::new(false),
             drag: Cell::new(None),

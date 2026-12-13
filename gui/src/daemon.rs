@@ -79,6 +79,7 @@ pub fn subscribe() -> async_channel::Receiver<Event> {
     let tx2 = tx.clone();
     std::thread::Builder::new()
         .name("smartconnectd-subscribe".into())
+        .stack_size(128 * 1024)
         .spawn(move || {
             let mut up: Option<bool> = None;
             loop {
@@ -101,6 +102,7 @@ pub fn subscribe() -> async_channel::Receiver<Event> {
         .expect("spawning subscriber thread");
     std::thread::Builder::new()
         .name("smartconnectd-watch26".into())
+        .stack_size(128 * 1024)
         .spawn(move || {
             while !tx2.is_closed() {
                 let _ = watch_cross_requests(&tx2);
@@ -115,12 +117,21 @@ pub fn subscribe() -> async_channel::Receiver<Event> {
 fn watch_cross_requests(tx: &async_channel::Sender<Event>) -> std::io::Result<()> {
     let mut stream = UnixStream::connect(socket_path())?;
     stream.write_all(b"{\"cmd\":\"watch\",\"services\":[26]}\n")?;
-    for line in BufReader::new(stream).lines() {
-        let Ok(v) = serde_json::from_str::<Value>(&line?) else { continue };
+    let mut reader = BufReader::with_capacity(4096, stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         if v.get("service").and_then(Value::as_i64) == Some(26) && v.pointer("/data/cmd").and_then(Value::as_i64) == Some(0) {
             if tx.send_blocking(Event::CrossControlRequested).is_err() {
                 return Ok(());
             }
+        }
+        if line.capacity() > 16 * 1024 {
+            line.shrink_to(4096);
         }
     }
     Ok(())
@@ -130,9 +141,15 @@ fn watch_cross_requests(tx: &async_channel::Sender<Event>) -> std::io::Result<()
 fn stream_status(tx: &async_channel::Sender<Event>, up: &mut Option<bool>) -> std::io::Result<()> {
     let mut stream = UnixStream::connect(socket_path())?;
     stream.write_all(b"subscribe\n")?;
-    for line in BufReader::new(stream).lines() {
-        let line = line?;
-        match serde_json::from_str::<Status>(&line) {
+    let mut reader = BufReader::with_capacity(8192, stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        match serde_json::from_str::<Status>(trimmed) {
             Ok(status) => {
                 *up = Some(true);
                 if tx.send_blocking(Event::Status(Box::new(status))).is_err() {
@@ -140,6 +157,9 @@ fn stream_status(tx: &async_channel::Sender<Event>, up: &mut Option<bool>) -> st
                 }
             }
             Err(e) => eprintln!("smartconnect-gui: bad status line: {e}"),
+        }
+        if line.capacity() > 32 * 1024 {
+            line.shrink_to(8192);
         }
     }
     Ok(())
