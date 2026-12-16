@@ -27,6 +27,7 @@ Welcome to the documentation for **Smart Connect for Linux**. This guide provide
 | **[Control Socket API](control-socket-api.md)** | Complete JSON-RPC specification for `$XDG_RUNTIME_DIR/smartconnectd.sock`. |
 | **[Security & Privacy](security.md)** | Encryption standards, TLS certificates, credential storage, and privacy redaction rules. |
 | **[Development Guide](development.md)** | Workspace layout, build instructions, unit tests, and adding new phone features. |
+| **[Windows Port Plan (Deferred)](windows-port-plan.md)** | Cross-platform Windows 10/11 port architecture, hourly estimates, and OS isolation guardrails. |
 | **[Protocol Specifications](protocol/README.md)** | Reverse-engineered wire protocol specifications for every Motorola companion service. |
 
 ---
