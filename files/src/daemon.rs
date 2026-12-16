@@ -82,8 +82,15 @@ pub enum PhoneState {
     Connected,
 }
 
+/// Parsed `status` snapshot for the mount's supervisor thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DaemonStatus {
+    pub state: PhoneState,
+    pub transport_generation: u64,
+}
+
 /// Asks the daemon's `status` (blocking, short timeout). Called from the reconnect thread.
-pub fn phone_state() -> PhoneState {
+pub fn daemon_status() -> DaemonStatus {
     use std::io::{BufRead, BufReader, Write};
     let ask = || -> std::io::Result<String> {
         let mut s = std::os::unix::net::UnixStream::connect(socket_path())?;
@@ -94,19 +101,33 @@ pub fn phone_state() -> PhoneState {
         Ok(line)
     };
     match ask() {
-        Ok(line) => parse_state(&line),
-        Err(_) => PhoneState::DaemonDown,
+        Ok(line) => parse_status(&line),
+        Err(_) => DaemonStatus { state: PhoneState::DaemonDown, transport_generation: 0 },
     }
 }
 
-fn parse_state(line: &str) -> PhoneState {
-    let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { return PhoneState::DaemonDown };
+/// Asks the daemon's `status` (blocking, short timeout). Called from the reconnect thread.
+pub fn phone_state() -> PhoneState {
+    daemon_status().state
+}
+
+fn parse_status(line: &str) -> DaemonStatus {
+    let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+        return DaemonStatus { state: PhoneState::DaemonDown, transport_generation: 0 };
+    };
     let flag = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
-    match (flag("paired"), flag("connected")) {
+    let state = match (flag("paired"), flag("connected")) {
         (_, true) => PhoneState::Connected,
         (true, false) => PhoneState::Disconnected,
         (false, false) => PhoneState::Unpaired,
-    }
+    };
+    let transport_generation = v.get("transportGeneration").and_then(Value::as_u64).unwrap_or(0);
+    DaemonStatus { state, transport_generation }
+}
+
+#[cfg(test)]
+fn parse_state(line: &str) -> PhoneState {
+    parse_status(line).state
 }
 
 #[cfg(test)]
@@ -119,6 +140,10 @@ mod tests {
         assert_eq!(parse_state(r#"{"connected":false,"paired":true,"name":"x"}"#), PhoneState::Disconnected);
         assert_eq!(parse_state(r#"{"connected":false,"paired":false}"#), PhoneState::Unpaired);
         assert_eq!(parse_state("garbage"), PhoneState::DaemonDown);
+        assert_eq!(
+            parse_status(r#"{"connected":true,"paired":true,"transport":"usb","transportGeneration":7}"#),
+            DaemonStatus { state: PhoneState::Connected, transport_generation: 7 }
+        );
     }
 }
 

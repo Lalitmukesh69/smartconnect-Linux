@@ -182,19 +182,34 @@ pub fn describe_camera_state(v: &Value) -> String {
     format!("camera: {facing}, torch {}, zoom {zoom}/{zoom_max}", if torch == 1 { "on" } else { "off" })
 }
 
-/// Only offer our candidates on the phone's LAN: same /24 as the address it streams from, or any
-/// private IPv4 when that is unknown. Docker/VPN/IPv6 candidates would just be tried and time out,
-/// and the phone disables TCP candidates.
-pub fn keep_local_candidate(candidate: &str, phone_ip: Option<Ipv4Addr>) -> bool {
+/// Only offer our candidates on the phone's link: exact `pc_address` from the daemon when
+/// known (matching `smartconnect-mirror` and `smartconnect-display` across USB/Wi-Fi failover),
+/// else same `/24` as `phone_ip`, else any private IPv4. The phone disables TCP candidates.
+pub fn keep_local_candidate_for(
+    candidate: &str,
+    pc_address: Option<Ipv4Addr>,
+    phone_ip: Option<Ipv4Addr>,
+) -> bool {
     let f: Vec<&str> = candidate.split_whitespace().collect();
     if f.len() < 8 || !f[2].eq_ignore_ascii_case("udp") {
         return false;
     }
     let Ok(ip) = f[4].parse::<Ipv4Addr>() else { return false };
+    if let Some(pc) = pc_address {
+        return ip == pc;
+    }
     match phone_ip {
         Some(p) => ip.octets()[..3] == p.octets()[..3],
         None => ip.is_private(),
     }
+}
+
+/// Only offer our candidates on the phone's LAN: same /24 as the address it streams from, or any
+/// private IPv4 when that is unknown. Docker/VPN/IPv6 candidates would just be tried and time out,
+/// and the phone disables TCP candidates.
+#[cfg(test)]
+pub fn keep_local_candidate(candidate: &str, phone_ip: Option<Ipv4Addr>) -> bool {
+    keep_local_candidate_for(candidate, None, phone_ip)
 }
 
 /// Keeps only H.264 in the offer (the phone may list H.265 too) and drops the video-orientation
@@ -462,6 +477,11 @@ a=mid:0\r\na=rtpmap:127 H264/90000\r\na=fmtp:127 packetization-mode=1;profile-le
         assert!(!keep_local_candidate("candidate:4 1 UDP 2015363327 fe80::1 41234 typ host", phone));
         assert!(keep_local_candidate("candidate:5 1 UDP 2015363327 10.0.0.5 41234 typ host", None));
         assert!(!keep_local_candidate("candidate:6 1 UDP 2015363327 8.8.8.8 41234 typ host", None));
+
+        // Exact daemon pcAddress wins over phone_ip /24 when dual USB+Wi-Fi interfaces exist.
+        let usb_pc = Some(Ipv4Addr::new(192, 168, 201, 162));
+        assert!(keep_local_candidate_for("candidate:7 1 UDP 2015363327 192.168.201.162 41234 typ host", usb_pc, phone));
+        assert!(!keep_local_candidate_for("candidate:8 1 UDP 2015363327 192.168.1.20 41234 typ host", usb_pc, phone));
     }
 
     #[test]

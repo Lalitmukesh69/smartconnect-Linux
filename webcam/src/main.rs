@@ -122,6 +122,17 @@ fn send_once(data: Value) -> Result<Value> {
     Ok(serde_json::from_str(&line)?)
 }
 
+/// Reads this PC's active control IPv4 (`pcAddress`) from the running daemon, if known.
+fn daemon_pc_address() -> Option<Ipv4Addr> {
+    let mut s = UnixStream::connect(daemon_socket()).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    s.write_all(b"status\n").ok()?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).ok()?;
+    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    v.get("pcAddress").and_then(Value::as_str).and_then(|ip| ip.parse().ok())
+}
+
 enum Ev {
     Phone(Value),
     DaemonGone,
@@ -272,6 +283,7 @@ struct RtcState {
     mids: Vec<String>,
     answered: bool,
     pending_local: Vec<(u32, String)>,
+    pc_ip: Option<Ipv4Addr>,
     phone_ip: Option<Ipv4Addr>,
     session_id: i64,
     ice_bad_since: Option<Instant>,
@@ -289,7 +301,14 @@ struct Rtc {
 }
 
 impl Rtc {
-    fn new(d: Arc<Daemon>, out: Output, size: (i32, i32), phone_ip: Option<Ipv4Addr>, quality: proto::Quality) -> Result<Arc<Self>> {
+    fn new(
+        d: Arc<Daemon>,
+        out: Output,
+        size: (i32, i32),
+        pc_ip: Option<Ipv4Addr>,
+        phone_ip: Option<Ipv4Addr>,
+        quality: proto::Quality,
+    ) -> Result<Arc<Self>> {
         let pipeline = gst::Pipeline::with_name("smartconnect-webcam");
         let webrtc = gst::ElementFactory::make("webrtcbin").property_from_str("bundle-policy", "max-bundle").build()?;
         pipeline.add(&webrtc)?;
@@ -298,7 +317,7 @@ impl Rtc {
             quality,
             pipeline: pipeline.clone(),
             webrtc: webrtc.clone(),
-            st: Mutex::new(RtcState { phone_ip, ..Default::default() }),
+            st: Mutex::new(RtcState { pc_ip, phone_ip, ..Default::default() }),
             out,
             size,
             stats: Arc::default(),
@@ -308,7 +327,7 @@ impl Rtc {
             let (mline, cand) = (args[1].get::<u32>().ok()?, args[2].get::<String>().ok()?);
             let rtc = w.upgrade()?;
             let mut st = rtc.st.lock().unwrap();
-            if !proto::keep_local_candidate(&cand, st.phone_ip) {
+            if !proto::keep_local_candidate_for(&cand, st.pc_ip, st.phone_ip) {
                 return None;
             }
             if st.answered {
@@ -538,7 +557,8 @@ impl Session {
                     logln!("the phone started a new WebRTC session");
                     old.close();
                 }
-                match Rtc::new(self.d.clone(), self.out.clone(), self.size, ip, self.quality).and_then(|rtc| {
+                let pc_ip = daemon_pc_address();
+                match Rtc::new(self.d.clone(), self.out.clone(), self.size, pc_ip, ip, self.quality).and_then(|rtc| {
                     rtc.answer(&sdp)?;
                     Ok(rtc)
                 }) {

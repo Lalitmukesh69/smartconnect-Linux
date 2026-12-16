@@ -148,13 +148,14 @@ async fn serve(id: Identity, state_dir: PathBuf, opts: ServeOptions) -> Result<(
 
     let pinned = server::new_pinned();
     let (listener, actual_port) = server::bind(port).await?;
+    let ip_pinned = ip_override.is_some();
     let ip = responder::resolve_ip(ip_override).await?;
     let srv = server::NfsServer::new(&id, share, label.clone(), pinned.clone(), include_hidden, allow_delete)
         .context("building the NFS-over-TLS server")?;
     let params = responder::ReplyParams { our_fp: id.fingerprint.clone(), ip, port: actual_port, label };
 
     let mut serve_task = tokio::spawn(srv.serve(listener));
-    let mut responder_task = tokio::spawn(async move { responder::run(params, pinned, &state_dir).await });
+    let mut responder_task = tokio::spawn(async move { responder::run(params, ip_pinned, pinned, &state_dir).await });
     responder::announce_tile(true).await;
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .context("installing the SIGTERM handler")?;

@@ -93,9 +93,7 @@ pub async fn run(daemon: Arc<Daemon>, reason: &'static str) {
     let mut presence = Presence::Unknown;
     loop {
         if attempt > 0 {
-            if let Some(ip) = daemon.phone_ip() {
-                presence = probe(ip).await;
-            }
+            presence = probe_endpoints(&daemon).await;
         }
         let wake = wait(&daemon, backoff(attempt, presence == Presence::Present), &mut presence).await;
         if !daemon.should_dial_back() || daemon.pairing.lock().unwrap().is_empty() {
@@ -118,7 +116,19 @@ pub async fn run(daemon: Arc<Daemon>, reason: &'static str) {
     }
 }
 
-/// Sleeps for `delay`, probing the phone's LAN presence every `PROBE_EVERY`; returns early on a
+async fn probe_endpoints(daemon: &Daemon) -> Presence {
+    let mut best = Presence::Unknown;
+    for (_, ip) in daemon.phone_ips_to_probe() {
+        match probe(ip).await {
+            Presence::Present => return Presence::Present,
+            Presence::Absent if best == Presence::Unknown => best = Presence::Absent,
+            _ => {}
+        }
+    }
+    best
+}
+
+/// Sleeps for `delay`, probing the phone's LAN/USB presence every `PROBE_EVERY`; returns early on a
 /// nudge or when the phone goes from absent to present.
 async fn wait(daemon: &Daemon, delay: Duration, presence: &mut Presence) -> Wake {
     let deadline = Instant::now() + delay;
@@ -131,32 +141,63 @@ async fn wait(daemon: &Daemon, delay: Duration, presence: &mut Presence) -> Wake
         if Instant::now() >= deadline {
             return Wake::Backoff;
         }
-        let Some(ip) = daemon.phone_ip() else { continue };
-        let now = probe(ip).await;
+        let candidates = daemon.phone_ips_to_probe();
+        if candidates.is_empty() {
+            continue;
+        }
+        let now = probe_endpoints(daemon).await;
         let was = std::mem::replace(presence, now);
         debug!(?was, ?now, "auto-reconnect: presence probe");
         if was == Presence::Absent && now == Presence::Present {
-            info!("auto-reconnect: the phone is back on Wi-Fi");
+            info!("auto-reconnect: the phone is reachable");
             return Wake::PhoneBack;
         }
     }
 }
 
-/// Private IPv4 addresses on physical-looking interfaces. Container bridges and VPN tunnels are
-/// skipped because the phone would try (and time out on) every listed IP.
+/// Private IPv4 addresses on physical-looking interfaces, ordering wired USB NICs before Wi-Fi/LAN.
+/// Container bridges and VPN tunnels are skipped because the phone would try (and time out on) every listed IP.
 pub fn detect_lan_ips() -> Result<Vec<IpAddr>> {
-    const SKIP: &[&str] = &["lo", "docker", "br-", "veth", "virbr", "tun", "tap", "wg", "tailscale"];
-    let mut ips: Vec<IpAddr> = if_addrs::get_if_addrs()?
+    let links = crate::usb::detect_usb_links();
+    let raw: Vec<(String, IpAddr)> = if_addrs::get_if_addrs()?
         .into_iter()
-        .filter(|i| !SKIP.iter().any(|p| i.name.starts_with(p)))
         .filter_map(|i| match i.ip() {
-            IpAddr::V4(v4) if v4.is_private() => Some(IpAddr::V4(v4)),
+            IpAddr::V4(v4) if v4.is_private() => Some((i.name, IpAddr::V4(v4))),
             _ => None,
         })
         .collect();
-    ips.sort();
-    ips.dedup();
-    Ok(ips)
+    Ok(order_lan_ips(&raw, &links))
+}
+
+/// Pure testable ordering/filtering of interface IPv4 addresses: skips virtual interfaces and
+/// places USB NIC IPv4s first (in [`crate::usb::UsbLink`] priority order), followed by sorted Wi-Fi/LAN IPs.
+pub fn order_lan_ips(raw: &[(String, IpAddr)], usb_links: &[crate::usb::UsbLink]) -> Vec<IpAddr> {
+    const SKIP: &[&str] = &["lo", "docker", "br-", "veth", "virbr", "tun", "tap", "wg", "tailscale"];
+    let mut usb = Vec::new();
+    let mut other = Vec::new();
+    for (name, ip) in raw {
+        if SKIP.iter().any(|p| name.starts_with(p)) {
+            continue;
+        }
+        let IpAddr::V4(v4) = *ip else { continue };
+        if !v4.is_private() {
+            continue;
+        }
+        if usb_links.iter().any(|l| l.iface == *name || l.local_ip == v4) {
+            usb.push(*ip);
+        } else {
+            other.push(*ip);
+        }
+    }
+    other.sort();
+    other.dedup();
+    let mut out = Vec::new();
+    for ip in usb.into_iter().chain(other) {
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    out
 }
 
 /// Whether the LAN came up or gained an address since the last look (a reason to retry now).
@@ -195,7 +236,7 @@ fn open_addr_netlink() -> std::io::Result<tokio::io::unix::AsyncFd<std::os::fd::
     let fd = unsafe { OwnedFd::from_raw_fd(raw) };
     let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
     addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-    addr.nl_groups = libc::RTMGRP_IPV4_IFADDR as u32;
+    addr.nl_groups = (libc::RTMGRP_IPV4_IFADDR | libc::RTMGRP_LINK) as u32;
     let rc = unsafe {
         libc::bind(
             fd.as_raw_fd(),
@@ -226,11 +267,12 @@ fn drain_netlink(fd: std::os::fd::RawFd) -> std::io::Result<()> {
     }
 }
 
-/// Watches for resume from suspend and LAN address changes. With `refresh_ips` (no `--ip`), the
-/// invite addresses follow the PC's current LAN addresses.
+/// Watches for resume from suspend, LAN address changes, and USB interface attach/detach. With
+/// `refresh_ips` (no `--ip`), the invite addresses follow the PC's current LAN/USB addresses.
 pub async fn watch_system(daemon: Arc<Daemon>, refresh_ips: bool) {
     use std::os::fd::AsRawFd;
     let mut last_clocks = clocks();
+    daemon.apply_usb_links(crate::usb::detect_usb_links());
     let mut last_ips = detect_lan_ips().unwrap_or_default();
     let mut netlink = open_addr_netlink().ok();
     let mut tick = tokio::time::interval(if netlink.is_some() { SUSPEND_CHECK_EVERY } else { WATCH_EVERY });
@@ -267,8 +309,10 @@ pub async fn watch_system(daemon: Arc<Daemon>, refresh_ips: bool) {
         if !check_ips {
             continue;
         }
+        let usb_change = daemon.apply_usb_links(crate::usb::detect_usb_links());
         let Ok(ips) = detect_lan_ips() else { continue };
-        if ips == last_ips {
+        let ips_changed = ips != last_ips;
+        if !ips_changed && !usb_change.changed {
             continue;
         }
         let gained = gained_address(&last_ips, &ips);
@@ -277,7 +321,13 @@ pub async fn watch_system(daemon: Arc<Daemon>, refresh_ips: bool) {
         if refresh_ips && !ips.is_empty() {
             daemon.set_ips(ips);
         }
-        if gained {
+        if usb_change.unplugged_active_usb {
+            info!("USB network disconnected while active; closing USB session for failover");
+            daemon.drop_active_for_switch();
+            daemon.nudge_reconnect("USB unplugged; failing over to Wi-Fi");
+        } else if usb_change.plugged_in {
+            daemon.nudge_reconnect("USB network interface attached");
+        } else if gained {
             daemon.nudge_reconnect("the network came up or changed");
         }
     }
@@ -326,5 +376,32 @@ mod tests {
         assert!(gained_address(&[a], &[a, b]));
         assert!(!gained_address(&[a, b], &[a]));
         assert!(!gained_address(&[a], &[]));
+    }
+
+    #[test]
+    fn usb_interfaces_sort_ahead_of_wifi_lan() {
+        let link = crate::usb::UsbLink {
+            iface: "enp4s0f3u2".into(),
+            local_ip: std::net::Ipv4Addr::new(192, 168, 201, 162),
+            prefix_len: 24,
+            gateway_ip: None,
+            neighbor_ip: Some(std::net::Ipv4Addr::new(192, 168, 201, 161)),
+            driver: Some("cdc_ncm".into()),
+            vendor_id: Some(crate::usb::VID_MOTOROLA),
+            speed_mbps: Some(480),
+            carrier: true,
+        };
+        let raw = vec![
+            ("wlo1".into(), "10.60.248.150".parse().unwrap()),
+            ("enp4s0f3u2".into(), "192.168.201.162".parse().unwrap()),
+            ("docker0".into(), "172.17.0.1".parse().unwrap()),
+        ];
+        assert_eq!(
+            order_lan_ips(&raw, &[link]),
+            vec![
+                "192.168.201.162".parse::<IpAddr>().unwrap(),
+                "10.60.248.150".parse::<IpAddr>().unwrap(),
+            ]
+        );
     }
 }

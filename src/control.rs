@@ -71,6 +71,22 @@ async fn handle(daemon: Arc<Daemon>, stream: UnixStream) -> Result<()> {
                     }
                 }
             }
+            let cmd = v.get("cmd").and_then(serde_json::Value::as_str).unwrap_or_default();
+            if matches!(cmd, "connect" | "switch_transport") {
+                let raw_t = v.get("transport").and_then(serde_json::Value::as_str).unwrap_or("auto");
+                let reply = match crate::server::Transport::parse(raw_t) {
+                    Some(transport) => {
+                        let (ok, message) = discovery::connect_now_for(&daemon, transport).await;
+                        if !ok && cmd == "connect" {
+                            daemon.spawn_auto_reconnect("Connect didn't get through yet");
+                        }
+                        json!({ "ok": ok, "message": message }).to_string()
+                    }
+                    None => json!({ "ok": false, "message": format!("unknown transport {raw_t:?}") }).to_string(),
+                };
+                wr.write_all(format!("{reply}\n").as_bytes()).await?;
+                continue;
+            }
             let reply = json_command(&daemon, &v);
             wr.write_all(format!("{reply}\n").as_bytes()).await?;
             continue;

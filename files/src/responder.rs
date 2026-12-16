@@ -135,8 +135,9 @@ fn local_private_ipv4() -> Option<String> {
 
 /// Runs the handshake responder until the control connection drops or an error occurs. For each
 /// phone `type:0` it pins the phone fp and (throttled) replies `type:1`; it answers `cmd=2006`
-/// network checks with `cmd=2007`. `state_dir` holds the remembered phone fingerprints.
-pub async fn run(params: ReplyParams, pinned: PinnedFps, state_dir: &Path) -> Result<()> {
+/// network checks with `cmd=2007`. When `!ip_pinned`, each handshake refreshes `pcAddress` from
+/// the daemon so Wi-Fi <-> USB switches advertise the live interface IP.
+pub async fn run(mut params: ReplyParams, ip_pinned: bool, pinned: PinnedFps, state_dir: &Path) -> Result<()> {
     let path = socket_path();
     let watch = UnixStream::connect(&path).await.with_context(|| {
         format!("connecting to the daemon at {} (is smartconnectd running and the phone connected?)", path.display())
@@ -183,6 +184,17 @@ pub async fn run(params: ReplyParams, pinned: PinnedFps, state_dir: &Path) -> Re
             None => continue,
         };
 
+        let mut ip_changed = false;
+        if !ip_pinned {
+            if let Some(live_ip) = daemon_pc_address().await {
+                if live_ip != params.ip {
+                    info!(old = %params.ip, new = %live_ip, "daemon pcAddress changed; updating File Station offer");
+                    params.ip = live_ip;
+                    ip_changed = true;
+                }
+            }
+        }
+
         // Pin the phone's client cert so the TLS server accepts it.
         let is_new = {
             let mut set = pinned.write().unwrap();
@@ -195,11 +207,11 @@ pub async fn run(params: ReplyParams, pinned: PinnedFps, state_dir: &Path) -> Re
             store.remember(&phone_fp);
         }
 
-        // Throttle: reply on a new phone, or once per REPLY_INTERVAL otherwise.
-        let changed = last_fp.as_deref() != Some(phone_fp.as_str());
+        // Throttle: reply immediately on a new phone or IP change, or once per REPLY_INTERVAL.
+        let changed = ip_changed || last_fp.as_deref() != Some(phone_fp.as_str());
         if changed || last_reply.elapsed() >= REPLY_INTERVAL {
             if send(&path, &send_frame(&build_reply(&params))).await && changed {
-                info!("replied type:1 (SSL) — phone should now mount {:?}", params.label);
+                info!("replied type:1 (SSL) on {} — phone should now mount {:?}", params.ip, params.label);
             }
             last_fp = Some(phone_fp);
             last_reply = Instant::now();

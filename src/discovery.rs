@@ -37,7 +37,7 @@ use tracing::{debug, info, warn};
 
 use crate::identity::{self, Identity};
 use crate::invite::{VER_CODE, VER_NAME};
-use crate::server::Daemon;
+use crate::server::{Daemon, Transport};
 
 pub const MDNS_PATH: &str = "/readyfor/mdns";
 const SERVICE_TYPE: &str = "_readyformdns._tcp";
@@ -132,11 +132,15 @@ fn phone_for_nonce(daemon: &Daemon, nonce: &[u8]) -> Option<(String, Vec<String>
     })
 }
 
-pub fn sealed_invite(daemon: &Daemon, key: &str) -> Result<Vec<u8>> {
-    let invite = invite_json(&daemon.identity, &daemon.current_token(), &daemon.ips(), daemon.ws_port);
+pub fn sealed_invite_for(daemon: &Daemon, key: &str, ips: &[IpAddr]) -> Result<Vec<u8>> {
+    let invite = invite_json(&daemon.identity, &daemon.current_token(), ips, daemon.ws_port);
     let mut nonce = [0u8; 32];
     let len = B64.decode_slice(daemon.identity.device_id.as_bytes(), &mut nonce)?;
     seal(key, &nonce[..len], invite.to_string().as_bytes())
+}
+
+pub fn sealed_invite(daemon: &Daemon, key: &str) -> Result<Vec<u8>> {
+    sealed_invite_for(daemon, key, &daemon.ips())
 }
 
 /// The phone dialed our `/readyfor/mdns` (Connect button): answer its `cmd:0` trigger with the invite.
@@ -172,10 +176,18 @@ where
     Ok(())
 }
 
-/// Dials a phone's `/readyfor/mdns` and pushes our invite (reconnect without a QR).
+/// Dials a phone's `/readyfor/mdns` and pushes a transport-scoped invite (USB-only when `addr` is
+/// on a USB interface, else Wi-Fi/Auto).
 pub async fn dial_phone(daemon: &Daemon, phone_real_id: &str, addr: SocketAddr) -> Result<()> {
+    let links = daemon.usb_links();
+    let ips = if let Some(link) = crate::usb::find_link_for_ip(addr.ip(), &links) {
+        vec![IpAddr::V4(link.local_ip)]
+    } else {
+        let wifi = daemon.ips_for_transport(Transport::Wifi);
+        if wifi.is_empty() { daemon.ips() } else { wifi }
+    };
     let key = daemon.pairing.lock().unwrap().get(phone_real_id).map(|p| p.key.clone()).context("phone not paired")?;
-    let invite = invite_json(&daemon.identity, &daemon.current_token(), &daemon.ips(), daemon.ws_port).to_string();
+    let invite = invite_json(&daemon.identity, &daemon.current_token(), &ips, daemon.ws_port).to_string();
     push_invite_with(addr, &daemon.identity.device_id, &key, &invite, Some(daemon)).await
 }
 
@@ -220,35 +232,93 @@ pub(crate) async fn push_invite_with(
 /// reconnect to a Windows-class PC by itself unless the pair is a Lenovo-cloud one. The genuine
 /// Windows PC wakes it the same way: a GATT write as central (see `ble_connect`).
 pub async fn connect_now(daemon: &Daemon) -> (bool, String) {
+    connect_now_for(daemon, Transport::Auto).await
+}
+
+/// Connects or switches to `transport` (`Auto`, `Usb`, or `Wifi`), trying USB endpoints before Wi-Fi
+/// and falling back cleanly to Bluetooth LE wake (whose invite lists `transport` IPs).
+pub async fn connect_now_for(daemon: &Daemon, transport: Transport) -> (bool, String) {
     // One attempt at a time: a second caller (button during the auto loop) waits for the first,
     // instead of both scanning and connecting over BlueZ at once ("Operation already in progress").
     let _one_at_a_time = daemon.connect_lock.lock().await;
     if daemon.is_connected() {
-        return (true, "already connected".into());
-    }
-    daemon.clear_phone_close();
-    let mut wifi_err = None;
-    for (phone, addr) in daemon.known_phone_endpoints() {
-        match dial_phone(daemon, &phone, addr).await {
-            Ok(()) => return (true, "invite sent over Wi-Fi; the phone should connect in a moment".into()),
-            Err(e) => {
-                info!(%addr, "connect: Wi-Fi dial failed ({e:#}); trying Bluetooth");
-                wifi_err = Some(e);
+        if transport == Transport::Auto {
+            return (true, "already connected".into());
+        }
+        if daemon.active_transport() == Some(transport) {
+            return (true, format!("already connected over {}", transport.as_str()));
+        }
+        match transport {
+            Transport::Usb if daemon.usb_links().is_empty() => {
+                return (
+                    false,
+                    "no USB network interface detected; plug in phone with USB tethering or Smart Connect USB enabled"
+                        .into(),
+                );
+            }
+            Transport::Wifi if daemon.ips_for_transport(Transport::Wifi).is_empty() => {
+                return (false, "no Wi-Fi/LAN IPv4 address available to switch to".into());
+            }
+            _ => {
+                daemon.drop_active_for_switch();
+                tokio::time::sleep(Duration::from_millis(250)).await;
             }
         }
     }
-    let wifi_hint = match &wifi_err {
-        Some(e) if is_refused(e) => "the phone's Smart Connect app is in the background",
-        _ => "the phone isn't reachable over Wi-Fi",
-    };
-    if !daemon.ble_wake() {
-        return (false, format!("{wifi_hint} and Bluetooth wake is off (--no-ble-wake): open Smart Connect on the phone"));
+    daemon.clear_phone_close();
+    let mut err_hint: Option<String> = None;
+
+    if matches!(transport, Transport::Auto | Transport::Usb) {
+        for (phone, addr) in daemon.known_usb_endpoints() {
+            match dial_phone(daemon, &phone, addr).await {
+                Ok(()) => return (true, "invite sent over USB; the phone should connect in a moment".into()),
+                Err(e) => {
+                    info!(%addr, "connect: USB dial failed ({e:#})");
+                    err_hint = Some(if is_refused(&e) {
+                        "the phone's Smart Connect app is in the background on USB".to_owned()
+                    } else {
+                        "the phone isn't reachable over USB".to_owned()
+                    });
+                }
+            }
+        }
+        if transport == Transport::Usb && daemon.usb_links().is_empty() {
+            return (
+                false,
+                "no USB network interface detected; plug in phone with USB tethering or Smart Connect USB enabled"
+                    .into(),
+            );
+        }
     }
-    match crate::ble_connect::connect(daemon).await {
+
+    if matches!(transport, Transport::Auto | Transport::Wifi) {
+        for (phone, addr) in daemon.known_wifi_endpoints() {
+            match dial_phone(daemon, &phone, addr).await {
+                Ok(()) => return (true, "invite sent over Wi-Fi; the phone should connect in a moment".into()),
+                Err(e) => {
+                    info!(%addr, "connect: Wi-Fi dial failed ({e:#}); trying Bluetooth");
+                    err_hint = Some(if is_refused(&e) {
+                        "the phone's Smart Connect app is in the background".to_owned()
+                    } else {
+                        "the phone isn't reachable over Wi-Fi".to_owned()
+                    });
+                }
+            }
+        }
+    }
+
+    let hint = err_hint.unwrap_or_else(|| match transport {
+        Transport::Usb => "the phone isn't advertising mDNS over USB yet".to_owned(),
+        Transport::Wifi | Transport::Auto => "the phone isn't reachable over Wi-Fi".to_owned(),
+    });
+    if !daemon.ble_wake() {
+        return (false, format!("{hint} and Bluetooth wake is off (--no-ble-wake): open Smart Connect on the phone"));
+    }
+    match crate::ble_connect::connect_for(daemon, transport).await {
         Ok(msg) => (true, msg),
         Err(e) => {
             warn!("connect: Bluetooth failed: {e:#}");
-            (false, format!("{wifi_hint}, and Bluetooth didn't reach it ({e:#}): open Smart Connect on the phone"))
+            (false, format!("{hint}, and Bluetooth didn't reach it ({e:#}): open Smart Connect on the phone"))
         }
     }
 }

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use clap::Parser;
 use tokio::net::TcpListener;
 use tracing::info;
@@ -130,7 +130,7 @@ async fn async_main() -> Result<()> {
     let refresh_ips = args.ip.is_empty();
     let ips = if refresh_ips { smartconnect::reconnect::detect_lan_ips()? } else { args.ip };
     if ips.is_empty() {
-        bail!("no LAN IPv4 address found; pass --ip");
+        info!("no active LAN or USB IPv4 address yet; waiting for Wi-Fi or USB cable");
     }
 
     let acceptor = server::tls_acceptor(&identity)?;

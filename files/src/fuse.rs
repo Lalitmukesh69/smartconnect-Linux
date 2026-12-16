@@ -302,6 +302,8 @@ struct Core {
     inodes: Mutex<Inodes>,
     /// Bumped on every reconnect.
     epoch: AtomicU64,
+    /// Daemon `transportGeneration` when `conn` was established (`Source::Daemon` only).
+    transport_gen: AtomicU64,
     /// `Some(since)` while disconnected; the supervisor waits on `wake`.
     down: Mutex<Option<Instant>>,
     wake: Condvar,
@@ -367,8 +369,18 @@ impl Core {
         Err(Errno::ESTALE)
     }
 
-    /// Checks an idle connection with a `GETATTR` on the root (a failure disconnects).
-    fn probe(&self) {
+    /// Checks an idle connection with a `GETATTR` on the root (and notices daemon transport changes).
+    fn probe(&self, source: &Source) {
+        if matches!(source, Source::Daemon) {
+            let st = daemon::daemon_status();
+            let prev = self.transport_gen.load(Ordering::SeqCst);
+            if st.state == PhoneState::Connected && st.transport_generation != prev {
+                tracing::info!(prev, now = st.transport_generation, "daemon transport switched; reconnecting NFS mount");
+                *self.conn.lock().unwrap() = None;
+                self.down.lock().unwrap().get_or_insert_with(Instant::now);
+                return;
+            }
+        }
         let root = match self.inodes.lock().unwrap().current(1, self.epoch.load(Ordering::SeqCst)) {
             Some(Handle::Valid(fh)) => fh,
             _ => return,
@@ -378,6 +390,7 @@ impl Core {
 
     /// New handshake (or the fixed target), new connection, new generation.
     fn reconnect(&self, id: &Identity, source: &Source) -> Result<()> {
+        let tgen = if matches!(source, Source::Daemon) { daemon::daemon_status().transport_generation } else { 0 };
         let target = match source {
             Source::Daemon => self.rt.block_on(daemon::handshake(&id.fingerprint))?,
             Source::Fixed(t) => t.clone(),
@@ -392,6 +405,7 @@ impl Core {
         let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         inodes.reset_root(root, epoch);
         *slot = Some(conn);
+        self.transport_gen.store(tgen, Ordering::SeqCst);
         *self.down.lock().unwrap() = None;
         Ok(())
     }
@@ -406,7 +420,7 @@ impl Core {
                 if guard.is_none() { *self.wake.wait_timeout(guard, KEEPALIVE).unwrap().0 } else { *guard }
             };
             let Some(since) = down_since else {
-                self.probe();
+                self.probe(&source);
                 continue;
             };
             let phone = match source {
@@ -466,6 +480,7 @@ pub fn mount(id: Identity, source: Source, target: &MountTarget, mountpoint: &Pa
         .enable_all()
         .build()
         .context("starting the async runtime")?;
+    let initial_gen = if matches!(source, Source::Daemon) { daemon::daemon_status().transport_generation } else { 0 };
     let conn = rt.block_on(connect(&id, target))?;
     let root = conn.root_nfs_fh3();
     let core = Arc::new(Core {
@@ -473,6 +488,7 @@ pub fn mount(id: Identity, source: Source, target: &MountTarget, mountpoint: &Pa
         conn: Mutex::new(Some(conn)),
         inodes: Mutex::new(Inodes::new(root, 1)),
         epoch: AtomicU64::new(1),
+        transport_gen: AtomicU64::new(initial_gen),
         down: Mutex::new(None),
         wake: Condvar::new(),
         give_up: Mutex::new(None),

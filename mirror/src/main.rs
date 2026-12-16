@@ -781,8 +781,6 @@ struct Host {
     last_resize_poll: Instant,
     /// The desktop resolution from the phone's last view invite (used for the "desktop" stream).
     view_resolution: Option<(i64, i64)>,
-    /// Cached daemon `pcAddress` to avoid opening a fresh socket per stream start.
-    cached_pc_address: Option<(Option<String>, Instant)>,
     /// One-shot process: quit once its sessions are gone.
     exit_when_idle: bool,
     sessions: HashMap<i64, Arc<Session>>,
@@ -965,14 +963,7 @@ impl Host {
                             title: self.title_for(&pkg),
                             headless,
                         };
-                        let pc_addr = match &self.cached_pc_address {
-                            Some((addr, at)) if at.elapsed() < Duration::from_secs(30) => addr.clone(),
-                            _ => {
-                                let addr = daemon_status().as_ref().and_then(ice::pc_address_from_status);
-                                self.cached_pc_address = Some((addr.clone(), Instant::now()));
-                                addr
-                            }
-                        };
+                        let pc_addr = daemon_status().as_ref().and_then(ice::pc_address_from_status);
                         let filter = ice::CandidateFilter::current(pc_addr);
                         println!(
                             "[{sid}] new session: pkg {pkg} {}x{}{}; ICE: offering {filter}",
@@ -1556,7 +1547,6 @@ fn main() -> Result<()> {
         resize,
         last_resize_poll: Instant::now(),
         view_resolution: None,
-        cached_pc_address: None,
         exit_when_idle: !is_host,
         sessions: HashMap::new(),
         queue: VecDeque::new(),
@@ -1744,7 +1734,6 @@ mod tests {
             resize: false,
             last_resize_poll: Instant::now(),
             view_resolution: None,
-            cached_pc_address: None,
             exit_when_idle: false,
             sessions: HashMap::new(),
             queue: VecDeque::new(),

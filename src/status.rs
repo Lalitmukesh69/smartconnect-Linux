@@ -39,6 +39,20 @@ pub struct PhoneStatus {
     pub phone_address: Option<String>,
     /// Recent phone notifications, newest first (memory only, never written to disk).
     pub notifications: Vec<PhoneNotification>,
+    /// Active session transport (`"usb"` or `"wifi"`), `None` when disconnected.
+    pub transport: Option<String>,
+    /// Monotonically incremented whenever a transport session starts, switches, or drops.
+    pub transport_generation: u64,
+    /// Whether a wired USB network link to the phone is currently present on this host.
+    pub usb_available: bool,
+    /// Host network interface name for the active USB link (e.g. `enp4s0f3u2` or `usb0`).
+    pub usb_interface: Option<String>,
+    /// Host IPv4 address assigned on the USB link (e.g. `192.168.201.162`).
+    pub usb_pc_address: Option<String>,
+    /// Candidate/peer phone IPv4 address on the USB link (e.g. `192.168.201.161`).
+    pub usb_phone_address: Option<String>,
+    /// USB bus link speed in Mbps (e.g. `480`, `5000`), if reported by sysfs.
+    pub usb_speed_mbps: Option<u32>,
 }
 
 #[derive(Clone, Serialize)]
@@ -88,6 +102,25 @@ impl StatusHub {
         let json = {
             let mut guard = self.state.lock().unwrap();
             f(&mut guard.0);
+            let encoded = Arc::new(serde_json::to_string(&guard.0).unwrap_or_default());
+            guard.1 = encoded.clone();
+            encoded
+        };
+        if self.changes.receiver_count() > 0 {
+            let _ = self.changes.send(json);
+        }
+    }
+
+    /// Applies `f` only if it changes any status field, avoiding redundant `subscribe` frames.
+    pub fn update_if<F>(&self, f: F)
+    where
+        F: FnOnce(&mut PhoneStatus) -> bool,
+    {
+        let json = {
+            let mut guard = self.state.lock().unwrap();
+            if !f(&mut guard.0) {
+                return;
+            }
             let encoded = Arc::new(serde_json::to_string(&guard.0).unwrap_or_default());
             guard.1 = encoded.clone();
             encoded

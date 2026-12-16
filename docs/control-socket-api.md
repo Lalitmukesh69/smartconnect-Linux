@@ -161,7 +161,7 @@ disconnects or the daemon stops.
 
 ### `connect`
 
-Connects to the paired phone now. This is the same as the Connect buttons in the front-ends.
+Connects to the paired phone now. This is the same as the Connect buttons in the front-ends. Accepts either the plain word `connect` or JSON `{"cmd":"connect","transport":"auto|usb|wifi"}` (`switch_transport` uses the same `transport` field to move an already-connected session between USB and Wi-Fi without marking it user-disconnected).
 
 1. Only one connect runs at a time; a second request waits for the running one (for example the
    auto-reconnect loop's). If a session is up by then, the reply is
@@ -468,6 +468,13 @@ when unknown.
 | `pcAddress` | string or null | This PC's address on the phone's network: the local address of the last verified phone connection. `null` until the first one; kept after a disconnect. The stream host and the phone display offer the phone WebRTC candidates on this address only (unless `SMARTCONNECT_ICE_ADDRESSES` is set). |
 | `phoneAddress` | string or null | The phone's IP address on the last verified connection (the WebSocket peer). `null` until the first one; kept after a disconnect. `smartconnect-fex fetch-app-icons` pulls the app icons from this address. |
 | `notifications` | array | Up to 30 recent phone notifications, newest first (see below). Kept in memory only. |
+| `transport` | string or null | Active session transport (`"usb"` or `"wifi"`), `null` when disconnected. |
+| `transportGeneration` | int | Monotonically increments whenever a phone session connects, switches transport, or disconnects. |
+| `usbAvailable` | bool | True when a live wired USB network link to the phone is detected. |
+| `usbInterface` | string or null | Host network interface name for the active USB link (e.g. `enp4s0f3u2` or `usb0`). |
+| `usbPcAddress` | string or null | Host IPv4 address on the USB link (e.g. `192.168.201.162`). |
+| `usbPhoneAddress` | string or null | Candidate or peer phone IPv4 address on the USB link (e.g. `192.168.201.161`). |
+| `usbSpeedMbps` | int or null | USB bus link speed in Mbps (`480`, `5000`, …) when reported by sysfs. |
 
 Each entry of `notifications`:
 
