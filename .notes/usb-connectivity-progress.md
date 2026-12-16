@@ -1,8 +1,9 @@
 # Smart Connect for Linux — USB Connectivity Investigation Tracker
 
-> **Last Updated:** 2026-12-12 19:45 IST  
-> **Overall Status:** **Phase 0 (Bytecode Analysis & Live Device Verification)** — In Progress  
+> **Last Updated:** 2026-12-17 03:15 IST  
+> **Overall Status:** **Phase 0 Static Audit Complete; Phase 1 Transport Architecture Implementation** — In Progress (awaiting USB cable connect for §5.2 live probes)  
 > **Approved Plan:** [implementation_plan.md](file:///home/lalitmukesh/.gemini/antigravity/brain/d65b2074-d82c-42c2-9034-b39b3575d50a/implementation_plan.md)  
+> **Live Test Runbook:** [usb-connectivity-testing-runbook.md](usb-connectivity-testing-runbook.md)  
 > **Artifact Copy:** [usb_progress_tracker.md](file:///home/lalitmukesh/.gemini/antigravity/brain/d65b2074-d82c-42c2-9034-b39b3575d50a/usb_progress_tracker.md)
 
 ---
@@ -98,28 +99,32 @@ All APKs, native `.so`, and framework JARs pulled from the Edge 50 Neo are cache
 
 ## 4. Current Blockers & Open Technical Questions
 
-1. **Exact PC -> Phone Wired Initiation Mechanism:**
-   - Why does `ParingActivity` crash on OS `USB_ACCESSORY_ATTACHED` when `18d1:2d01` enumerates in version `09.0.4.005.0`? How does Windows Smart Connect trigger wired mode on a non-ADB stock phone without hitting that crash — does it speak on AOAP Interface 0 bulk endpoints, keep `ParingActivity` / `DashBoardActivity` active first, switch to `2048` (`readyfor`) / `ncm` / `rndis` differently, or rely on a different USB mechanism?
-2. **`nk7` (`RdpNetworkManager`) Initialization & `g76` Caller Audit:**
-   - Still need to inspect `nk7.h` callers (indexed in [steps/641/output.txt](file:///home/lalitmukesh/.gemini/antigravity/brain/d65b2074-d82c-42c2-9034-b39b3575d50a/.system_generated/steps/641/output.txt)) to see what initializes `nk7` cleanly and what calls `g76.Q0` (`setNcmFunction`) / `g76.Y0` (`setTetheringFunction`) (`192.168.201.161/24` vs `162/24`).
-3. **Why `usb0` Under `ncm` Lacked IPv4 (`10.239.6.210`) & Whether `rndis` Works:**
-   - Need to test `svc usb setFunctions rndis` and check why `ncm` lost/lacked `10.239.6.210` (check `ip rule` / `ip route show table all` / `IpServer` logs) vs `TetheringManager.startTethering` triggered by Smart Connect itself (`192.168.201.161/24`).
-4. **Full-Feature WebRTC & Socket Verification Over Wired Link:**
-   - Once wired IP (`rndis` / `ncm` / `adb forward` + `hk7` or `192.168.201.16x`) is up with `nk7` active: verify mDNS (`_readyfor._tcp.local.`), TLS WS, `File Station`, and **WebRTC ICE candidate gathering + video/audio streaming** (`NetworkMonitorAutoDetect` behavior on tethered USB NICs vs `127.0.0.1`).
+1. **Exact PC -> Phone Wired Initiation Mechanism (Static Resolved; Live Confirmation Pending):**
+   - **Static finding (resolved):** `ak7.read([B)J` returns literal `0`, `gx6` case `16` drains `FileInputStream.read(16KB)` in a loop discarding bytes, and `Api.tunnel_OpenAsServer` / `Api.tunnel_OpenAsClient` have **zero callers** in `classes1.asm` (only a dead `"tunnel_StartAsServer error:"` catch string in `vy9` remains). `tunnel_Forward` / `tunnel_Reverse` are only called for `p2p_Connect` (Wi-Fi Direct). Furthermore, `du4.F` (`aidlVersion >= 30 && < 116`) evaluates to **`false`** on Edge 50 Neo (`aidlVersion=126 >= 116`), while `du4.G0` (`isSupportAcc`) reflects `UsbManager.startAccessory([String])` availability. Therefore, when USB tethering / NCM is active (`192.168.201.161/24` phone <-> `192.168.201.162/24` PC via `uy9` -> `g76.Q0` -> `MotoDesktopService$5.setNcmFunction` + `jw2` `startRemoveDhcpGateways`), `jm9` binds `JmDNS` directly to the USB NIC IPs (`fk7.p`/`fk7.q`) for `_readyfor._tcp.local.` mDNS discovery (`wi9.l` -> `NsdReadyForDevice` -> `service/e.r`).
+   - **Live check needed when plugged in:** Confirm on live Edge 50 Neo whether `du4.G0` is `false` or `true` at `aidlVersion=126`, whether `TetheringConfirmActivity` / USB tethering / `"setup_usb_conn"` (`DashBoardActivity` / `EXTERNAL_SETUP`) brings up `192.168.201.161/24` automatically or via Android Settings USB tethering (`rndis` / `ncm`).
+2. **`nk7` (`RdpNetworkManager`) Initialization & `g76` Caller Audit (Resolved):**
+   - Verified `MobileDesktopApplication.onCreate` does **not** instantiate `nk7`. Instead, `nk7.h(ctx)` is instantiated lazily by UI/service/lifecycle entrypoints (`ParingActivity`, `DashBoardActivity`, `QRcodeFragment`, `o36.onWifiStateChanged`, `mh7`, `wf7`, `wg7`, `yv5.h`). That explains why restarted background-only PID `14224` logged `usbCurrentFunctions:1024` in `[ Tethering ]` without `[ UsbNetSM ]` running until an entrypoint (`o36`, `yv5`, `ParingActivity`, `DashBoardActivity`) initializes `nk7`.
+   - Verified `ParingActivity.onCreate()` only initializes `this.e` (`lz` / `wi9` when `"setup_usb_conn"=true`) if `"BARCODE_RESULT"` or `"setup_usb_conn"` extra is present; otherwise `USB_ACCESSORY_ATTACHED` calls `bk7.C(intent)` and hits `finish()` with `this.e == null`, crashing in `onDestroy()` when reading `lz.f`.
+3. **Why `usb0` Under `ncm` Lacked IPv4 (`10.239.6.210`) & Whether `rndis` Works (Live Check Pending):**
+   - Test `svc usb setFunctions rndis` and `setNcmFunction` (`192.168.201.161/24` / `setup_usb_conn`) with full `logcat` around `IpServer` / `DhcpServer` once cable is connected.
+4. **Full-Feature WebRTC & Socket Verification Over Wired Link (Live Check Pending):**
+   - Once wired USB IP (`192.168.201.16x`, `rndis`, or `ncm`) is up with `nk7` active: verify mDNS (`_readyfor._tcp.local.`), TLS WS, `File Station`, and **WebRTC ICE candidate gathering + video/audio streaming** (`NetworkMonitorAutoDetect` behavior on tethered USB NICs vs `127.0.0.1`).
 
 ---
 
 ## 5. Exact Continuation Checklist (Next Session)
 
-1. **Static Bytecode Follow-ups (can run even before plugging phone in):**
-   - Check callers of `nk7.h` (from `steps/641/output.txt`) and locate `[ Tethering ]` logger class in `classes1.asm` / `classes2.dex.asm` to see why `14224` didn't instantiate `nk7`/`fk7`.
-   - Find exact callers of `g76.Q0` (`setNcmFunction`) and `g76.Y0` (`setTetheringFunction`), and check `AndroidManifest.xml` in `base.apk` for all USB intents/receivers/activities (`AccessoryHandlerActivity`, `ParingActivity`, `BootCompleted`, etc.).
-   - Check `bk7` + `vy9` + `gx6` + `ak7` (`UsbAccessory`) vs `usb_device_filter` to clarify every role of AOAP vs NCM/RNDIS/ADB.
+1. **Static Bytecode Follow-ups (DONE — 2026-12-17):**
+   - Audited `ak7`, `gx6` case `16`, `vy9.A`, `wi9`, `MobileDesktopApplication`, `ConnectForegroundService`, `RdpReceiver`, `du4.F`/`G0`/`J`, and `nk7.h` callers. Confirmed AOAP data tunneling (`tunnel_OpenAsServer`) has zero callers and `ak7.read` returns `0`; USB NCM/RNDIS + `JmDNS` (`192.168.201.161/24` or generic USB tethering IPv4 + `transport` failover) is the live wired transport path.
 2. **Live Edge 50 Neo Verification (when phone is reconnected & unlocked):**
    - Reset USB mode cleanly (`svc usb setFunctions`) if needed, open Smart Connect (`com.motorola.mobiledesktop`) once so `nk7` is verified active in `MotoDesktopLog`.
    - Test **USB RNDIS** (`svc usb setFunctions rndis`) and inspect `ip addr show dev rndis0`/`usb0`, `ip route show table all`, `/proc/net/arp`, and `MotoDesktopLog` (`UsbNetSM`, `UsbDiscoveryManager`).
    - Test **NCM** again with full `logcat` around `IpServer` / `DhcpServer` to see why `10.239.6.210` wasn't on `usb0`, and test triggering `TetheringManager` / Smart Connect `"setup_usb_conn"` (`DashBoardActivity` / `EXTERNAL_SETUP`) to observe real `setNcmFunction` (`192.168.201.161/24`) behavior!
    - Test **AOAP** while holding Interface 0 (`0x81`/`0x01`) open and observing `ParingActivity` / `bk7` when `mobiledesktop` is already initialized/foreground.
    - Verify end-to-end **mDNS -> TLS WS -> File Station -> WebRTC ICE / Screen Mirroring / Second Display / Webcam** over the working wired interface (plus evaluate ADB reverse/forward compatibility path).
-3. **Plan Finalization & Implementation:**
-   - Update [implementation_plan.md](file:///home/lalitmukesh/.gemini/antigravity/brain/d65b2074-d82c-42c2-9034-b39b3575d50a/implementation_plan.md) with the finalized wired transport architecture and begin Phase 1 code changes.
+3. **Phase 1 Core USB Transport & Failover Scaffolding (DONE — 2026-12-17, pre-hardware):**
+   - `src/usb.rs`: Linux sysfs (`/sys/class/net/<iface>`) + procfs (`/proc/net/{route,arp}`) USB NIC detection (`cdc_ncm`, `cdc_ether`, `rndis_host`, VID `0x22b8`, USB link speed, carrier, rejecting USB Wi-Fi adapters).
+   - `src/main.rs`, `src/reconnect.rs`: Offline/cable-only startup without bailing on empty LAN, USB-prioritized invite IPs (`192.168.201.162` / USB first), `RTMGRP_LINK | RTMGRP_IPV4_IFADDR` netlink link-state monitoring for fast USB attach/detach failover.
+   - `src/server.rs`, `src/status.rs`, `src/discovery.rs`, `src/ble_connect.rs`, `src/control.rs`, `docs/control-socket-api.md`: Transient USB endpoints separated from persisted `phone-endpoints.json`, additive `PhoneStatus` USB fields & `transportGeneration`, per-session kick handles (`drop_active_for_switch`), transport-scoped `connect` (`usb`/`wifi`/`auto`) & `switch_transport`, and USB-scoped BLE wake invites.
+   - Helper alignment: removed 30 s `cached_pc_address` cache in `mirror/src/main.rs`, added `keep_local_candidate_for` (`pcAddress` priority) in `webcam/src/proto.rs` + `main.rs`, refreshed `pcAddress` on handshakes in `files/src/responder.rs`, and watched `transportGeneration` in `files/src/daemon.rs` + `files/src/fuse.rs`.
+   - Passed `python3 .agents/skills/cross-platform-isolation/scripts/verify_os_isolation.py` cleanly across all 8 workspace crates (zero OS-isolation regressions).
