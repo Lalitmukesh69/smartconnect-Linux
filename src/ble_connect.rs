@@ -117,9 +117,7 @@ async fn connect_device(device: &bluer::Device) -> Result<()> {
 /// Writes the sealed invite, waits briefly for the phone to dial in, drops the LE link.
 async fn wake(daemon: &Daemon, device: &bluer::Device, phone: &str, transport: Transport) -> Result<String> {
     let key = daemon.pairing.lock().unwrap().get(phone).map(|p| p.key.clone()).context("phone not paired")?;
-    let ips = daemon.ips_for_transport(transport);
-    let ips = if ips.is_empty() { daemon.ips() } else { ips };
-    let frame = discovery::sealed_invite_for(daemon, &key, &ips)?;
+    let frame = discovery::sealed_invite_for_transport(daemon, &key, transport)?;
     let result = write_invite(device, &frame).await;
     // Give the phone a moment to dial us over Wi-Fi, then drop the LE link (Windows idles ~60 s; we don't need to).
     let connected = if result.is_ok() { daemon.wait_connected(Duration::from_secs(8)).await } else { daemon.is_connected() };

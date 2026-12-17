@@ -1,7 +1,7 @@
 # Smart Connect for Linux — USB Connectivity Investigation Tracker
 
-> **Last Updated:** 2026-12-17 03:15 IST  
-> **Overall Status:** **Phase 0 Static Audit Complete; Phase 1 Transport Architecture Implementation** — In Progress (awaiting USB cable connect for §5.2 live probes)  
+> **Last Updated:** 2026-12-17 23:02 IST  
+> **Overall Status:** **Phase 1 & Live Non-Display USB Verification Complete** (Zero-BLE `_readyfor._tcp` -> `/readyfor/rdp`, USB policy routing, NM DHCP neighbor fallback, and live Edge 50 Neo non-display features verified; `verify_os_isolation.py` green with 266 passed, 0 failed, 21 ignored)  
 > **Approved Plan:** [implementation_plan.md](file:///home/lalitmukesh/.gemini/antigravity/brain/d65b2074-d82c-42c2-9034-b39b3575d50a/implementation_plan.md)  
 > **Live Test Runbook:** [usb-connectivity-testing-runbook.md](usb-connectivity-testing-runbook.md)  
 > **Artifact Copy:** [usb_progress_tracker.md](file:///home/lalitmukesh/.gemini/antigravity/brain/d65b2074-d82c-42c2-9034-b39b3575d50a/usb_progress_tracker.md)
@@ -128,3 +128,35 @@ All APKs, native `.so`, and framework JARs pulled from the Edge 50 Neo are cache
    - `src/server.rs`, `src/status.rs`, `src/discovery.rs`, `src/ble_connect.rs`, `src/control.rs`, `docs/control-socket-api.md`: Transient USB endpoints separated from persisted `phone-endpoints.json`, additive `PhoneStatus` USB fields & `transportGeneration`, per-session kick handles (`drop_active_for_switch`), transport-scoped `connect` (`usb`/`wifi`/`auto`) & `switch_transport`, and USB-scoped BLE wake invites.
    - Helper alignment: removed 30 s `cached_pc_address` cache in `mirror/src/main.rs`, added `keep_local_candidate_for` (`pcAddress` priority) in `webcam/src/proto.rs` + `main.rs`, refreshed `pcAddress` on handshakes in `files/src/responder.rs`, and watched `transportGeneration` in `files/src/daemon.rs` + `files/src/fuse.rs`.
    - Passed `python3 .agents/skills/cross-platform-isolation/scripts/verify_os_isolation.py` cleanly across all 8 workspace crates (zero OS-isolation regressions).
+
+---
+
+## 6. Live Edge 50 Neo Verification & Protocol Fixes (2026-12-17 Night)
+
+### Fixes Implemented & Unit-Tested
+- **Explicit USB vs Wi-Fi Invite Policies ([`src/invite.rs`](../src/invite.rs), [`src/discovery.rs`](../src/discovery.rs), [`src/ble_connect.rs`](../src/ble_connect.rs), [`src/server.rs`](../src/server.rs)):**
+  - `policies_json(wifi_ips, usb_ips)` emits `{"usb": [...]}` ahead of `{"wifi": [...]}` and deduplicates USB IPs out of `"wifi"`.
+  - `invite_json_for`, `sealed_invite_for_transport`, `Daemon::policy_ips`, and `dial_phone` scope invites per `Transport` (`Usb` / `Wifi` / `Auto`).
+- **USB Neighbor IP Discovery & Race Fix ([`src/usb.rs`](../src/usb.rs), [`src/server.rs`](../src/server.rs), [`src/reconnect.rs`](../src/reconnect.rs)):**
+  - Added NetworkManager lease fallback (`nm_dhcp_server_for_iface` parsing `/run/NetworkManager/devices/<ifindex>` `dhcp4.dhcp_server_identifier=` / `next-server=`) when `/proc/net/arp` has not resolved yet.
+  - Updated `Daemon::remember_phone_ip` so matching USB sessions populate `usb_links[*].neighbor_ip` and `status.usb_phone_address` immediately, and added bounded `500 ms` follow-up checks in `watch_system` whenever `has_unresolved_usb_neighbor()` is true.
+- **Zero-BLE / Zero-Wi-Fi USB Auto-Connect ([`src/discovery.rs`](../src/discovery.rs), [`src/server.rs`](../src/server.rs), [`src/main.rs`](../src/main.rs)):**
+  - Added `advertise_usb` (`_readyfor._tcp` with `scType=2`, `verCode=903013000`, `verName=09.0.3.013.000`, `appVer`, `fp`, `os=6`, `type=4`, `cap=0`, `deviceId`, `deviceName`, `timestamp`).
+  - Added `serve_usb_rdp` on `/readyfor/rdp` (`UsbWsGattManager` / `R4UsbChannel`), coalescing `serviceId:1 action:1` with `serviceId:19 cmd:0 reqId:N` (~13 ms later) to send one plaintext USB `cmd:1` invite with the matching `reqId` (with a 250 ms fallback if no `cmd:0` arrives).
+
+### Live Hardware Results on Motorola Edge 50 Neo (`ZD222Q86CH`)
+- **Zero-BLE USB Connect (`enp4s0f3u2` `192.168.201.219` ↔ `192.168.201.65`, `480 Mbps`):** Connected in `< 1 s` with phone Bluetooth disabled (`Bluetooth is turned off`), phone Wi-Fi disconnected (`wifi:false`), and daemon started with `--no-ble --no-ble-wake`. Verified paired `phone-endpoints.json` remained absent/unpolluted by USB IPs.
+- **Control & Telemetry:** `transport: "usb"`, `transportGeneration`, `usbPhoneAddress: "192.168.201.65"`, wallpaper (`782529` bytes), `subscribe` events, and `smartconnect-fex fetch-app-icons` (93/96 icons verified) all succeeded over USB.
+- **Clipboard (PC → Phone):** `wl-copy` triggered `svc 9 cmd 3` and appeared in `ShareHubClipboardManager` (`ClipboardOverlay`) on the phone (`svc 9` NEGO confirmed bidirectional).
+- **SMS (`svc 204`):** `sms_threads` and `sms_thread` synced 6 conversations (`enabled: true`).
+- **Cross Control (`svc 26` + `svc 25`):** `smartconnect-crosscontrol --accept` armed (`cmd 1`), accepted (`1200x2670`, `supportTouch: true`), merged tile cap `26`, and stopped (`cmd 5`/`cmd 6`).
+- **App Streaming & Mirroring (`smartconnect-mirror`):** Both `--desktop` and `--app com.google.android.calculator` bound ICE strictly to `192.168.201.219`, reached `ICE: Completed` (`H.264`), received video, and closed cleanly via `--close`.
+- **Webcam & File Station (verified earlier on the USB link):** `smartconnect-webcam --start` (`87 frames`, `20.7 fps`, `1280x720`), `smartconnect-files list` / `mount` / `serve` (`MOUNT_SUCCESS`).
+- **USB Disconnect Failover:** `nmcli device disconnect enp4s0f3u2` immediately tore down the USB session (`transportGeneration` `1 -> 2`, `connected: false`, `usbAvailable: false`), and re-activating + `EXTERNAL_SETUP` re-resolved `usbPhoneAddress` via the 500 ms neighbor poll and reconnected over `_readyfor._tcp` (`transportGeneration: 3`).
+- **Deferred / Environment-Bound Items:**
+  - `smartconnect-display` live extend/mirror testing was **not run** further per user instruction ("leave the display features testing rest all is working").
+  - Live RF Wi-Fi ↔ USB switching could not keep `wlan0` associated because the AP `scotpio` was at `-92..-96 dBm` (`REASON_FRAMEWORK_DISCONNECT_CONNECTED_SCORE`); `switch_transport` to `"wifi"` failed cleanly with `ok: false`.
+
+### Verification Gate
+- `python3 .agents/skills/cross-platform-isolation/scripts/verify_os_isolation.py`: **passed** (`passed=266, failed=0, ignored=21`, zero OS-isolation violations across 29 pure shared modules).
+- Zero runtime `adb` calls exist anywhere in `src/`.

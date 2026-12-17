@@ -105,6 +105,8 @@ pub fn ipv4_prefix_len(mask: Ipv4Addr) -> u8 {
     bits.leading_ones() as u8
 }
 
+const NM_DEVICES_DIR: &str = "/run/NetworkManager/devices";
+
 /// Detects live USB-tethered/NCM IPv4 links using `if_addrs`, `/sys/class/net`, `/proc/net/{route,arp}`.
 pub fn detect_usb_links() -> Vec<UsbLink> {
     let Ok(ifaces) = if_addrs::get_if_addrs() else {
@@ -121,13 +123,26 @@ pub fn detect_usb_links() -> Vec<UsbLink> {
             _ => None,
         })
         .collect();
-    build_usb_links(&iface_addrs, Path::new("/sys/class/net"), &routes, &arps)
+    build_usb_links_with_nm(&iface_addrs, Path::new("/sys/class/net"), Path::new(NM_DEVICES_DIR), &routes, &arps)
 }
 
 /// Pure testable assembly of [`UsbLink`] records from interfaces, sysfs, route table, and ARP cache.
 pub fn build_usb_links(
     ifaces: &[(String, Ipv4Addr, u8)],
     sys_net_root: &Path,
+    routes: &[RouteEntry],
+    arps: &[ArpEntry],
+) -> Vec<UsbLink> {
+    let missing_nm = Path::new("/nonexistent");
+    build_usb_links_with_nm(ifaces, sys_net_root, missing_nm, routes, arps)
+}
+
+/// Like [`build_usb_links`], also consulting NetworkManager's per-ifindex state files so the phone's
+/// DHCP server IP is known before any ARP exchange takes place on the host.
+pub fn build_usb_links_with_nm(
+    ifaces: &[(String, Ipv4Addr, u8)],
+    sys_net_root: &Path,
+    nm_devices_root: &Path,
     routes: &[RouteEntry],
     arps: &[ArpEntry],
 ) -> Vec<UsbLink> {
@@ -145,7 +160,8 @@ pub fn build_usb_links(
         let neighbor_ip = arps
             .iter()
             .find(|a| a.iface == *iface && a.ip != local_ip && is_usable_arp(a))
-            .map(|a| a.ip);
+            .map(|a| a.ip)
+            .or_else(|| nm_dhcp_server_for_iface(&iface_dir, nm_devices_root, local_ip));
         links.push(UsbLink {
             iface: iface.clone(),
             local_ip,
@@ -290,6 +306,30 @@ fn is_usable_arp(a: &ArpEntry) -> bool {
     (a.flags & ATF_COM) != 0 && !a.ip.is_unspecified() && a.hw_addr != "00:00:00:00:00:00"
 }
 
+/// Reads the DHCPv4 server identifier / next-server for `iface_dir` from NetworkManager's runtime
+/// `/run/NetworkManager/devices/<ifindex>` state file so the phone's USB IP is available before ARP.
+fn nm_dhcp_server_for_iface(iface_dir: &Path, nm_devices_root: &Path, local_ip: Ipv4Addr) -> Option<Ipv4Addr> {
+    let ifindex = fs::read_to_string(iface_dir.join("ifindex")).ok()?;
+    let ifindex: u32 = ifindex.trim().parse().ok()?;
+    let state = fs::read_to_string(nm_devices_root.join(ifindex.to_string())).ok()?;
+    parse_nm_dhcp_server(&state, local_ip)
+}
+
+fn parse_nm_dhcp_server(contents: &str, local_ip: Ipv4Addr) -> Option<Ipv4Addr> {
+    for prefix in ["dhcp4.dhcp_server_identifier=", "dhcp4.next_server=", "next-server="] {
+        for line in contents.lines() {
+            if let Some(val) = line.trim().strip_prefix(prefix) {
+                if let Ok(ip) = val.trim().parse::<Ipv4Addr>() {
+                    if !ip.is_unspecified() && ip != local_ip {
+                        return Some(ip);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Parses Linux `/proc/net/route`.
 pub fn parse_proc_net_route(contents: &str) -> Vec<RouteEntry> {
     let mut out = Vec::new();
@@ -421,5 +461,37 @@ mod tests {
         assert_eq!(link.candidate_phone_ips(), vec![MOTO_USB_PHONE_IP]);
         assert!(link.contains_ip(IpAddr::V4(MOTO_USB_PHONE_IP)));
         assert!(link.is_motorola_smartconnect());
+    }
+
+    #[test]
+    fn reads_nm_dhcp_server_identifier_when_arp_absent() {
+        let tmp = TempDir::new("nm");
+        let sys_net = tmp.0.join("sys_class_net");
+        let nm_dir = tmp.0.join("nm_devices");
+        let usb_dev = tmp.0.join("devices/usb1/1-2");
+        let usb_if = usb_dev.join("1-2:1.0");
+        fs::create_dir_all(&usb_if).unwrap();
+        fs::create_dir_all(&nm_dir).unwrap();
+        fs::write(usb_dev.join("idVendor"), "22b8\n").unwrap();
+        fs::write(usb_dev.join("speed"), "480\n").unwrap();
+        fs::write(usb_if.join("uevent"), "DEVTYPE=usb_interface\nDRIVER=rndis_host\n").unwrap();
+
+        let iface_dir = sys_net.join("enp4s0f3u2");
+        fs::create_dir_all(&iface_dir).unwrap();
+        std::os::unix::fs::symlink(&usb_if, iface_dir.join("device")).unwrap();
+        fs::write(iface_dir.join("operstate"), "unknown\n").unwrap();
+        fs::write(iface_dir.join("carrier"), "1\n").unwrap();
+        fs::write(iface_dir.join("ifindex"), "7\n").unwrap();
+        fs::write(
+            nm_dir.join("7"),
+            "[device]\nnext-server=192.168.201.38\n[dhcp4]\ndhcp4.dhcp_server_identifier=192.168.201.38\n",
+        )
+        .unwrap();
+
+        let ifaces = vec![("enp4s0f3u2".into(), Ipv4Addr::new(192, 168, 201, 219), 24)];
+        let links = build_usb_links_with_nm(&ifaces, &sys_net, &nm_dir, &[], &[]);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].neighbor_ip, Some(Ipv4Addr::new(192, 168, 201, 38)));
+        assert_eq!(links[0].candidate_phone_ips(), vec![Ipv4Addr::new(192, 168, 201, 38)]);
     }
 }

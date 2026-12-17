@@ -102,3 +102,11 @@ Test every feature below on wired USB (`transport == "usb"`), first with **Wi-Fi
 3. **Wi-Fi → USB explicit switch:** Connected on Wi-Fi -> plug in USB -> run `echo '{"cmd":"switch_transport","transport":"usb"}' | socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/smartconnectd.sock` -> confirm `transportGeneration` increments, active session switches cleanly to `"usb"`, `files mount` & `files serve` move to USB, and new streams bind to USB IP.
 4. **USB → Wi-Fi explicit switch:** Connected on USB with Wi-Fi also available -> run `{"cmd":"switch_transport","transport":"wifi"}` -> confirm switch back to `"wifi"`.
 5. **GUI / Noctalia follow-up:** Once protocol & WebRTC over USB are 100% verified live, wire `transport` badge / USB indicator and transport switch action into `smartconnect-gui` and `noctalia-plugin` if needed.
+
+---
+
+## 3. Executed Run Status (2026-12-17 Live Session on `ZD222Q86CH`)
+
+- **Passed live over USB:** Zero-BLE `_readyfor._tcp` -> `/readyfor/rdp` auto-connect, `usbPhoneAddress` immediate population, session telemetry/wallpaper/`subscribe`, `smartconnect-fex fetch-app-icons`, `smartconnect-files list`/`mount`/`serve`, `smartconnect-webcam --start`, `smartconnect-mirror --desktop` & `--app com.google.android.calculator` & `--close`, PC → phone `wl-copy` clipboard sync (`svc 9`), `sms_threads`/`sms_thread` (`svc 204`), `smartconnect-crosscontrol --accept` (`svc 26`), and USB interface drop/reconnect failover (`transportGeneration` increment + neighbor re-poll).
+- **Intentionally skipped:** `smartconnect-display` live extend/mirror testing per user direction.
+- **Not runnable due to weak AP RSSI (`-92..-96 dBm`):** Live RF Wi-Fi ↔ USB round-trip switch (`switch_transport` to `"wifi"` reported unreachable cleanly).

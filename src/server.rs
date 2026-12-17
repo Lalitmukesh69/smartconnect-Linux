@@ -215,7 +215,7 @@ impl Daemon {
                     Some(inv) => Instant::now() >= inv.expires,
                 };
                 if needs_new {
-                    let inv = Invite::new(self.ws_port, self.ips(), self.token_ttl);
+                    let inv = self.new_invite(self.token_ttl);
                     if let Err(e) = self.show_qr(&inv) {
                         warn!("rendering QR failed: {e:#}");
                     }
@@ -421,6 +421,35 @@ impl Daemon {
         out
     }
 
+    /// Splits current local IPs into `(wifi_ips, usb_ips)` scoped to `transport`.
+    pub fn policy_ips(&self, transport: Transport) -> (Vec<IpAddr>, Vec<IpAddr>) {
+        let links = self.usb_links.lock().unwrap().clone();
+        let all_ips = self.ips.lock().unwrap().clone();
+        let mut usb_ips = Vec::new();
+        for link in &links {
+            let ip = IpAddr::V4(link.local_ip);
+            if !usb_ips.contains(&ip) {
+                usb_ips.push(ip);
+            }
+        }
+        let mut wifi_ips = Vec::new();
+        for ip in all_ips {
+            if !crate::usb::is_usb_ip(ip, &links) && !wifi_ips.contains(&ip) {
+                wifi_ips.push(ip);
+            }
+        }
+        match transport {
+            Transport::Usb => (Vec::new(), usb_ips),
+            Transport::Wifi => (wifi_ips, Vec::new()),
+            Transport::Auto => (wifi_ips, usb_ips),
+        }
+    }
+
+    fn new_invite(&self, ttl: Duration) -> Invite {
+        let (wifi_ips, usb_ips) = self.policy_ips(Transport::Auto);
+        Invite::new(self.ws_port, wifi_ips, ttl).with_usb_ips(usb_ips)
+    }
+
     pub fn usb_links(&self) -> Vec<crate::usb::UsbLink> {
         self.usb_links.lock().unwrap().clone()
     }
@@ -559,14 +588,42 @@ impl Daemon {
         out
     }
 
+    pub fn has_unresolved_usb_neighbor(&self) -> bool {
+        self.usb_links.lock().unwrap().iter().any(|l| l.neighbor_ip.is_none())
+    }
+
     /// Records where the phone was last seen without letting transient USB IPs overwrite Wi-Fi state.
     pub fn remember_phone_ip(&self, phone: &str, ip: IpAddr) {
-        let usb = {
-            let links = self.usb_links.lock().unwrap();
-            crate::usb::is_usb_ip(ip, &links)
+        let (usb, phone_addr) = {
+            let mut links = self.usb_links.lock().unwrap();
+            let mut matched = false;
+            if let IpAddr::V4(v4) = ip {
+                for l in links.iter_mut() {
+                    if l.local_ip == v4 || l.gateway_ip == Some(v4) || l.neighbor_ip == Some(v4) || l.contains_ip(ip) {
+                        matched = true;
+                        if l.local_ip != v4 && l.neighbor_ip.is_none() {
+                            l.neighbor_ip = Some(v4);
+                        }
+                        break;
+                    }
+                }
+            } else {
+                matched = crate::usb::is_usb_ip(ip, &links);
+            }
+            let addr = crate::usb::best_link(&links).and_then(|l| l.neighbor_ip).map(|p| p.to_string());
+            (matched, addr)
         };
         if usb {
             *self.usb_phone_ip.lock().unwrap() = Some(ip);
+            if let Some(addr) = phone_addr {
+                self.status.update_if(|s| {
+                    if !s.usb_available || s.usb_phone_address.as_deref() == Some(addr.as_str()) {
+                        return false;
+                    }
+                    s.usb_phone_address = Some(addr);
+                    true
+                });
+            }
             let moved = self
                 .phone_usb_mdns
                 .lock()
@@ -588,7 +645,7 @@ impl Daemon {
 
     /// Fresh invite + QR for pairing (another) phone; returns the SVG path.
     pub fn new_pairing_qr(&self) -> Result<String> {
-        let inv = Invite::new(self.ws_port, self.ips(), self.token_ttl);
+        let inv = self.new_invite(self.token_ttl);
         self.show_qr(&inv)?;
         *self.invite.lock().unwrap() = Some(inv);
         self.invite_notify.notify_one();
@@ -641,7 +698,7 @@ impl Daemon {
         let mut slot = self.invite.lock().unwrap();
         let fresh = matches!(slot.as_ref(), Some(inv) if inv.expires > Instant::now() + Duration::from_secs(60));
         if !fresh {
-            *slot = Some(Invite::new(self.ws_port, self.ips(), self.token_ttl.max(Duration::from_secs(120))));
+            *slot = Some(self.new_invite(self.token_ttl.max(Duration::from_secs(120))));
             self.invite_notify.notify_one();
         }
         slot.as_ref().unwrap().token.clone()
@@ -735,8 +792,12 @@ async fn handle(daemon: Arc<Daemon>, acceptor: TlsAcceptor, tcp: TcpStream, peer
     .await
     .context("WebSocket upgrade")?;
     info!(%peer, %uri, "WebSocket upgraded");
-    if uri.split('?').next() == Some(discovery::MDNS_PATH) {
+    let path = uri.split('?').next();
+    if path == Some(discovery::MDNS_PATH) {
         return discovery::serve(daemon, ws, peer).await;
+    }
+    if path == Some(discovery::USB_RDP_PATH) {
+        return discovery::serve_usb_rdp(daemon, ws, peer).await;
     }
 
     let mut log = SessionLog::create(&daemon.session_dir, peer)?;
@@ -1052,14 +1113,15 @@ fn schedule_post_pair_dial(daemon: &Daemon, phone_id: &str) {
         info!(phone = %phone_id, "no /readyfor/mdns endpoint known for the phone; tile refresh waits for the next connection");
         return;
     };
-    let (id, key, token, ips) = {
+    let (id, key, token, wifi_ips, usb_ips) = {
         let key = daemon.pairing.lock().unwrap().get(phone_id).map(|p| p.key.clone());
         let links = daemon.usb_links();
         let transport = if crate::usb::is_usb_ip(addr.ip(), &links) { Transport::Usb } else { Transport::Wifi };
-        (daemon.identity.device_id.clone(), key, daemon.current_token(), daemon.ips_for_transport(transport))
+        let (wifi_ips, usb_ips) = daemon.policy_ips(transport);
+        (daemon.identity.device_id.clone(), key, daemon.current_token(), wifi_ips, usb_ips)
     };
     let Some(key) = key else { return };
-    let invite = discovery::invite_json(&daemon.identity, &token, &ips, daemon.ws_port).to_string();
+    let invite = discovery::invite_json_for(&daemon.identity, &token, &wifi_ips, &usb_ips, daemon.ws_port).to_string();
     let phone = phone_id.to_owned();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -1277,6 +1339,35 @@ mod usb_failover_tests {
             dir.join("sessions"),
             None,
         )
+    }
+
+    #[test]
+    fn remember_phone_ip_populates_usb_phone_address_when_neighbor_was_unknown() {
+        let tmp = TempDir::new("usb-neighbor-race");
+        let daemon = make_test_daemon(&tmp.0);
+        let usb_link = crate::usb::UsbLink {
+            iface: "enp4s0f3u2".into(),
+            local_ip: std::net::Ipv4Addr::new(192, 168, 201, 219),
+            prefix_len: 24,
+            gateway_ip: None,
+            neighbor_ip: None,
+            driver: Some("cdc_ncm".into()),
+            vendor_id: Some(crate::usb::VID_MOTOROLA),
+            speed_mbps: Some(480),
+            carrier: true,
+        };
+        let change = daemon.apply_usb_links(vec![usb_link]);
+        assert!(change.plugged_in);
+        assert!(daemon.has_unresolved_usb_neighbor());
+        let before: Value = serde_json::from_str(&daemon.status.snapshot()).unwrap();
+        assert_eq!(before["usbAvailable"], true);
+        assert_eq!(before["usbPcAddress"], "192.168.201.219");
+        assert!(before["usbPhoneAddress"].is_null());
+
+        daemon.remember_phone_ip("phone-1", "192.168.201.38".parse().unwrap());
+        assert!(!daemon.has_unresolved_usb_neighbor());
+        let after: Value = serde_json::from_str(&daemon.status.snapshot()).unwrap();
+        assert_eq!(after["usbPhoneAddress"], "192.168.201.38");
     }
 
     #[test]

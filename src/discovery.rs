@@ -40,7 +40,9 @@ use crate::invite::{VER_CODE, VER_NAME};
 use crate::server::{Daemon, Transport};
 
 pub const MDNS_PATH: &str = "/readyfor/mdns";
+pub const USB_RDP_PATH: &str = "/readyfor/rdp";
 const SERVICE_TYPE: &str = "_readyformdns._tcp";
+const USB_SERVICE_TYPE: &str = "_readyfor._tcp";
 const TYPE_ENCRYPTED: u8 = 1;
 const HEADER_LEN: usize = 17;
 const IV_LEN: usize = 12;
@@ -103,7 +105,11 @@ fn accept_any_client_config() -> Result<Arc<ClientConfig>> {
 /// The `cmd:1` invite: where and how to dial us. The phone checks token, fp, policies and wsPort,
 /// then dials `wss://<ip>:<wsPort>/readyfor/` pinning our cert by `fp`.
 pub fn invite_json(id: &Identity, token: &str, ips: &[IpAddr], ws_port: u16) -> Value {
-    let ips: Vec<String> = ips.iter().map(ToString::to_string).collect();
+    invite_json_for(id, token, ips, &[], ws_port)
+}
+
+/// Builds a `cmd:1` invite putting USB addresses under `"usb"` and LAN addresses under `"wifi"`.
+pub fn invite_json_for(id: &Identity, token: &str, wifi_ips: &[IpAddr], usb_ips: &[IpAddr], ws_port: u16) -> Value {
     json!({
         "ver": 2,
         "cmd": 1,
@@ -111,7 +117,7 @@ pub fn invite_json(id: &Identity, token: &str, ips: &[IpAddr], ws_port: u16) -> 
         "deviceName": id.device_name,
         "fp": id.fp_base64(),
         "token": token,
-        "policies": [{ "wifi": ips }],
+        "policies": crate::invite::policies_json(wifi_ips, usb_ips),
         "wsPort": ws_port,
         "appVer": VER_NAME,
         "verCode": VER_CODE,
@@ -133,14 +139,26 @@ fn phone_for_nonce(daemon: &Daemon, nonce: &[u8]) -> Option<(String, Vec<String>
 }
 
 pub fn sealed_invite_for(daemon: &Daemon, key: &str, ips: &[IpAddr]) -> Result<Vec<u8>> {
-    let invite = invite_json(&daemon.identity, &daemon.current_token(), ips, daemon.ws_port);
+    seal_invite(daemon, key, invite_json(&daemon.identity, &daemon.current_token(), ips, daemon.ws_port))
+}
+
+pub fn sealed_invite_for_transport(daemon: &Daemon, key: &str, transport: Transport) -> Result<Vec<u8>> {
+    let (mut wifi_ips, usb_ips) = daemon.policy_ips(transport);
+    if transport == Transport::Auto && wifi_ips.is_empty() && usb_ips.is_empty() {
+        wifi_ips = daemon.ips();
+    }
+    let invite = invite_json_for(&daemon.identity, &daemon.current_token(), &wifi_ips, &usb_ips, daemon.ws_port);
+    seal_invite(daemon, key, invite)
+}
+
+fn seal_invite(daemon: &Daemon, key: &str, invite: Value) -> Result<Vec<u8>> {
     let mut nonce = [0u8; 32];
     let len = B64.decode_slice(daemon.identity.device_id.as_bytes(), &mut nonce)?;
     seal(key, &nonce[..len], invite.to_string().as_bytes())
 }
 
 pub fn sealed_invite(daemon: &Daemon, key: &str) -> Result<Vec<u8>> {
-    sealed_invite_for(daemon, key, &daemon.ips())
+    sealed_invite_for_transport(daemon, key, Transport::Auto)
 }
 
 /// The phone dialed our `/readyfor/mdns` (Connect button): answer its `cmd:0` trigger with the invite.
@@ -169,8 +187,133 @@ where
         let msg: Value = serde_json::from_slice(&pt).unwrap_or(Value::Null);
         info!(%peer, %phone, cmd = ?msg.get("cmd"), "mdns: phone trigger");
         if msg.get("cmd").and_then(Value::as_i64) == Some(0) {
-            ws.send(Message::binary(sealed_invite(&daemon, &key)?)).await?;
-            info!(%peer, %phone, "mdns: sent invite; the phone should dial /readyfor/ now");
+            let transport = if crate::usb::is_usb_ip(peer.ip(), &daemon.usb_links()) {
+                Transport::Usb
+            } else {
+                Transport::Auto
+            };
+            ws.send(Message::binary(sealed_invite_for_transport(&daemon, &key, transport)?)).await?;
+            info!(%peer, %phone, ?transport, "mdns: sent invite; the phone should dial /readyfor/ now");
+        }
+    }
+    Ok(())
+}
+
+/// Accepts the phone's USB discovery WebSocket on `/readyfor/rdp` (`UsbWsGattManager`)
+/// and answers its handshake/requests with a USB-scoped `cmd:1` invite frame.
+pub async fn serve_usb_rdp<S>(daemon: Arc<Daemon>, mut ws: WebSocketStream<S>, peer: SocketAddr) -> Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let build_invite = |daemon: &Daemon, req_id: Option<i64>| -> Value {
+        let (mut wifi_ips, mut usb_ips) = daemon.policy_ips(Transport::Usb);
+        if usb_ips.is_empty() && wifi_ips.is_empty() {
+            let (w, u) = daemon.policy_ips(Transport::Auto);
+            wifi_ips = w;
+            usb_ips = u;
+        }
+        let mut invite = invite_json_for(&daemon.identity, &daemon.current_token(), &wifi_ips, &usb_ips, daemon.ws_port);
+        if let Some(id) = req_id.filter(|&n| n != 0) {
+            invite["reqId"] = json!(id);
+        }
+        invite
+    };
+
+    let idle_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut pending_phone: Option<String> = None;
+    let mut pending_deadline: Option<tokio::time::Instant> = None;
+
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= idle_deadline {
+            break;
+        }
+        let next_msg = async {
+            match pending_deadline {
+                Some(d) => tokio::select! {
+                    msg = ws.next() => Ok(msg),
+                    _ = tokio::time::sleep_until(d) => Err(()),
+                },
+                None => Ok(timeout(idle_deadline.saturating_duration_since(now), ws.next()).await.unwrap_or(None)),
+            }
+        };
+        let msg = match next_msg.await {
+            Ok(Some(m)) => m?,
+            Ok(None) => break,
+            Err(()) => {
+                if let Some(phone) = pending_phone.take() {
+                    pending_deadline = None;
+                    let invite = build_invite(&daemon, None);
+                    ws.send(Message::text(invite.to_string())).await?;
+                    info!(%peer, %phone, "usb-rdp: sent fallback plaintext USB invite");
+                }
+                continue;
+            }
+        };
+
+        match msg {
+            Message::Text(txt) => {
+                debug!(%peer, bytes = txt.len(), body = %txt, "usb-rdp: received text frame");
+                let Ok(val) = serde_json::from_str::<Value>(&txt) else { continue };
+                let service_id = val["serviceId"].as_i64().unwrap_or(0);
+                let cmd = val["cmd"].as_i64();
+                let action = val["action"].as_i64();
+                let dev_id = val["device"]["deviceId"].as_str().or_else(|| val["deviceId"].as_str());
+                let paired_id = dev_id.and_then(|id| {
+                    let decoded = B64.decode(id).ok();
+                    let pairing = daemon.pairing.lock().unwrap();
+                    if pairing.get(id).is_some() {
+                        Some(id.to_string())
+                    } else {
+                        decoded.as_deref().and_then(|nonce| {
+                            pairing.iter().find_map(|(real_id, _)| identity::is_nonce_of(nonce, real_id).then(|| real_id.clone()))
+                        })
+                    }
+                });
+                let Some(phone) = paired_id else {
+                    warn!(%peer, ?dev_id, "usb-rdp: ignoring frame from unpaired/unknown device");
+                    continue;
+                };
+                daemon.remember_phone_ip(&phone, peer.ip());
+                if cmd == Some(0) {
+                    pending_phone = None;
+                    pending_deadline = None;
+                    let invite = build_invite(&daemon, val["reqId"].as_i64());
+                    ws.send(Message::text(invite.to_string())).await?;
+                    info!(%peer, %phone, service_id, req_id = val["reqId"].as_i64(), "usb-rdp: sent plaintext USB invite");
+                } else if service_id == 1 && action == Some(1) {
+                    // Phone sends `serviceId:1 action:1` then `serviceId:19 cmd:0 reqId:1` ~15ms later;
+                    // wait briefly so we answer with the matching `reqId` once instead of twice.
+                    pending_phone = Some(phone);
+                    pending_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(250));
+                }
+            }
+            Message::Binary(frame) => {
+                if frame.len() < HEADER_LEN + IV_LEN + TAG_LEN {
+                    warn!(%peer, bytes = frame.len(), "usb-rdp: binary frame too short");
+                    continue;
+                }
+                let Some((phone, keys)) = phone_for_nonce(&daemon, &frame[..16]) else {
+                    warn!(%peer, bytes = frame.len(), "usb-rdp: binary frame from unknown phone");
+                    continue;
+                };
+                let Some((nonce, _kind, pt)) = keys.iter().find_map(|k| open(k, &frame).ok()) else {
+                    warn!(%peer, %phone, "usb-rdp: couldn't decrypt binary frame");
+                    continue;
+                };
+                daemon.remember_phone_ip(&phone, peer.ip());
+                let req: Value = serde_json::from_slice(&pt).unwrap_or_default();
+                let cmd = req["cmd"].as_i64().unwrap_or(0);
+                debug!(%peer, %phone, cmd, "usb-rdp: received encrypted discovery frame");
+                if cmd == 0 {
+                    let invite = build_invite(&daemon, req["reqId"].as_i64());
+                    let reply = seal(&keys[0], &nonce, invite.to_string().as_bytes())?;
+                    ws.send(Message::binary(reply)).await?;
+                    info!(%peer, %phone, "usb-rdp: sent sealed invite");
+                }
+            }
+            Message::Close(_) => break,
+            _ => {}
         }
     }
     Ok(())
@@ -180,14 +323,15 @@ where
 /// on a USB interface, else Wi-Fi/Auto).
 pub async fn dial_phone(daemon: &Daemon, phone_real_id: &str, addr: SocketAddr) -> Result<()> {
     let links = daemon.usb_links();
-    let ips = if let Some(link) = crate::usb::find_link_for_ip(addr.ip(), &links) {
-        vec![IpAddr::V4(link.local_ip)]
+    let (wifi_ips, usb_ips) = if let Some(link) = crate::usb::find_link_for_ip(addr.ip(), &links) {
+        (Vec::new(), vec![IpAddr::V4(link.local_ip)])
     } else {
-        let wifi = daemon.ips_for_transport(Transport::Wifi);
-        if wifi.is_empty() { daemon.ips() } else { wifi }
+        let (wifi, _) = daemon.policy_ips(Transport::Wifi);
+        let wifi = if wifi.is_empty() { daemon.ips() } else { wifi };
+        (wifi, Vec::new())
     };
     let key = daemon.pairing.lock().unwrap().get(phone_real_id).map(|p| p.key.clone()).context("phone not paired")?;
-    let invite = invite_json(&daemon.identity, &daemon.current_token(), &ips, daemon.ws_port).to_string();
+    let invite = invite_json_for(&daemon.identity, &daemon.current_token(), &wifi_ips, &usb_ips, daemon.ws_port).to_string();
     push_invite_with(addr, &daemon.identity.device_id, &key, &invite, Some(daemon)).await
 }
 
@@ -356,6 +500,40 @@ pub fn advertise(id: &Identity, port: u16) -> Result<Child> {
         .spawn()
         .context("starting avahi-publish (is avahi running?)")?;
     info!(port, "mdns: advertising {SERVICE_TYPE}");
+    Ok(child)
+}
+
+/// Advertises `_readyfor._tcp` via `avahi-publish` so the phone's `UsbDiscoveryManager`
+/// finds this PC automatically over USB without requiring Bluetooth or Wi-Fi.
+pub fn advertise_usb(id: &Identity, port: u16) -> Result<Child> {
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let ver_code = VER_CODE.to_string();
+    let txt = [
+        format!("deviceId={}", id.device_id),
+        format!("deviceName={}", id.device_name),
+        "appType=1".into(),
+        "type=4".into(),
+        "os=6".into(),
+        "cap=0".into(),
+        format!("timestamp={ts}"),
+        format!("fp={}", id.fp_hex()),
+        format!("appVer={VER_NAME}"),
+        format!("verName={VER_NAME}"),
+        format!("verCode={ver_code}"),
+        "scType=2".into(),
+    ];
+    let child = Command::new("avahi-publish")
+        .arg("-s")
+        .arg(&id.device_name)
+        .arg(USB_SERVICE_TYPE)
+        .arg(port.to_string())
+        .args(&txt)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("starting avahi-publish for _readyfor._tcp (install avahi-tools / avahi-utils)")?;
+    info!(port, "mdns: advertising {USB_SERVICE_TYPE}");
     Ok(child)
 }
 

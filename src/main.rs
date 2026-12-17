@@ -206,6 +206,13 @@ async fn async_main() -> Result<()> {
             None
         }
     };
+    let _usb_advert = match smartconnect::discovery::advertise_usb(&daemon.identity, args.port) {
+        Ok(child) => Some(child),
+        Err(e) => {
+            tracing::warn!("mdns: not advertising _readyfor._tcp for zero-BLE USB discovery: {e:#}");
+            None
+        }
+    };
     {
         let daemon = daemon.clone();
         tokio::spawn(async move {

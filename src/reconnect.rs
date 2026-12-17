@@ -277,27 +277,40 @@ pub async fn watch_system(daemon: Arc<Daemon>, refresh_ips: bool) {
     let mut netlink = open_addr_netlink().ok();
     let mut tick = tokio::time::interval(if netlink.is_some() { SUSPEND_CHECK_EVERY } else { WATCH_EVERY });
     tick.tick().await;
+    let mut usb_neighbor_retries: u8 = if daemon.has_unresolved_usb_neighbor() { 6 } else { 0 };
+    let mut usb_neighbor_deadline = (usb_neighbor_retries > 0).then(|| Instant::now() + Duration::from_millis(500));
     loop {
-        let check_ips = match netlink.as_ref() {
+        let (check_ips, usb_probe_fired) = match netlink.as_ref() {
             Some(nl) => tokio::select! {
-                _ = tick.tick() => false,
+                _ = tick.tick() => (daemon.has_unresolved_usb_neighbor(), false),
+                _ = async {
+                    match usb_neighbor_deadline {
+                        Some(d) => sleep_until(d).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => (true, true),
                 res = nl.readable() => match res {
                     Ok(mut guard) => {
                         let _ = guard.try_io(|inner| drain_netlink(inner.get_ref().as_raw_fd()));
-                        true
+                        (true, false)
                     }
                     Err(_) => {
                         netlink = None;
                         tick = tokio::time::interval(WATCH_EVERY);
                         tick.tick().await;
-                        true
+                        (true, false)
                     }
                 }
             },
-            None => {
-                tick.tick().await;
-                true
-            }
+            None => tokio::select! {
+                _ = tick.tick() => (true, false),
+                _ = async {
+                    match usb_neighbor_deadline {
+                        Some(d) => sleep_until(d).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => (true, true),
+            },
         };
         let now_clocks = clocks();
         let slept = slept_for(last_clocks, now_clocks);
@@ -310,6 +323,16 @@ pub async fn watch_system(daemon: Arc<Daemon>, refresh_ips: bool) {
             continue;
         }
         let usb_change = daemon.apply_usb_links(crate::usb::detect_usb_links());
+        if !daemon.has_unresolved_usb_neighbor() {
+            usb_neighbor_retries = 0;
+            usb_neighbor_deadline = None;
+        } else if usb_change.plugged_in {
+            usb_neighbor_retries = 6;
+            usb_neighbor_deadline = Some(Instant::now() + Duration::from_millis(500));
+        } else if usb_probe_fired {
+            usb_neighbor_retries = usb_neighbor_retries.saturating_sub(1);
+            usb_neighbor_deadline = (usb_neighbor_retries > 0).then(|| Instant::now() + Duration::from_millis(500));
+        }
         let Ok(ips) = detect_lan_ips() else { continue };
         let ips_changed = ips != last_ips;
         if !ips_changed && !usb_change.changed {
