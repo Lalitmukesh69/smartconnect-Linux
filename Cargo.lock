@@ -2865,7 +2865,7 @@ checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
 
 [[package]]
 name = "smartconnect-crosscontrol"
-version = "0.4.0"
+version = "0.5.0-dev"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -2882,7 +2882,7 @@ dependencies = [
 
 [[package]]
 name = "smartconnect-display"
-version = "0.4.0"
+version = "0.5.0-dev"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -2903,7 +2903,7 @@ dependencies = [
 
 [[package]]
 name = "smartconnect-fex"
-version = "0.4.0"
+version = "0.5.0-dev"
 dependencies = [
  "anyhow",
  "clap",
