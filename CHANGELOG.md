@@ -8,6 +8,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ## [Unreleased]
 
+## [0.5.0] - Unreleased (Local Draft)
+
+### Added
+
+- **Wired USB connectivity & zero-BLE discovery** (`src/usb.rs`, `src/discovery.rs`, `src/invite.rs`, `src/server.rs`, `src/status.rs`, `src/control.rs`, `src/reconnect.rs`, `src/ble_connect.rs`, `src/main.rs`, `docs/control-socket-api.md`):
+  - Added Linux sysfs/procfs USB NIC detection (`cdc_ncm`, `cdc_ether`, `rndis_host`, `VID 0x22b8`, link speed, carrier, rejecting USB Wi-Fi adapters) and NetworkManager DHCP lease fallback (`/run/NetworkManager/devices/<ifindex>`) when `/proc/net/arp` has not resolved yet.
+  - Added `advertise_usb` (`avahi-publish -s ... _readyfor._tcp`, `scType=2`) and `serve_usb_rdp` (`/readyfor/rdp` coalescing `serviceId:1 action:1` with `serviceId:19 cmd:0 reqId:N`) for zero-BLE, zero-Wi-Fi USB auto-connect with zero runtime `adb` calls.
+  - Added `policies_json(wifi_ips, usb_ips)` placing `"usb"` ahead of `"wifi"` (deduplicated), transport-scoped `invite_json_for` / `sealed_invite_for_transport` / `dial_phone` / `ble_connect::connect_for`, and offline cable-only daemon startup.
+  - Separated ephemeral USB endpoints (`phone_usb_mdns`, `usb_phone_ip`) from persisted Wi-Fi `phone-endpoints.json`, replaced the shared kick `Notify` with per-session `ActiveSession` handles, and added `RTMGRP_LINK | RTMGRP_IPV4_IFADDR` netlink watching plus bounded `500 ms` USB neighbor re-probes.
+  - Extended `connect` to accept JSON `{"cmd":"connect","transport":"auto|usb|wifi"}`, added `switch_transport`, added `StatusHub::update_if`, and added `PhoneStatus` fields `transport`, `transportGeneration`, `usbAvailable`, `usbInterface`, `usbPcAddress`, `usbPhoneAddress`, and `usbSpeedMbps`.
+- **Cross-platform OS isolation guardrails & Windows roadmap** (`.agents/skills/cross-platform-isolation/`, `docs/windows-port-plan.md`, `docs/index.md`): added the deferred Windows 10/11 port plan and `verify_os_isolation.py` checker validating all 29 pure shared Rust modules and Linux packaging invariants.
+- **USB R&D notes & live runbook** (`.notes/usb-connectivity-progress.md`, `.notes/usb-connectivity-testing-runbook.md`, `.notes/index.md`): documented the Motorola Edge 50 Neo (`09.0.4.005.0`, `aidlVersion=126`) bytecode audit and live USB verification results.
+
+### Changed
+
+- **Helper transport alignment across USB/Wi-Fi failover**:
+  - `smartconnect-files` (`files/src/daemon.rs`, `files/src/fuse.rs`, `files/src/main.rs`, `files/src/responder.rs`): watched `transportGeneration` to reconnect idle FUSE mounts on transport changes, and refreshed `pcAddress` on each unpinned File Station handshake.
+  - `smartconnect-mirror` (`mirror/src/main.rs`): removed the 30 s `cached_pc_address` cache so new sessions always query the daemon's live `pcAddress`.
+  - `smartconnect-webcam` (`webcam/src/main.rs`, `webcam/src/proto.rs`): added `daemon_pc_address()` and `keep_local_candidate_for` to prefer the daemon's active `pcAddress` for WebRTC ICE candidates.
+- **Documentation & versioning**: refreshed `README.md` (`7eda601`) for `v0.4.0` features/packages after the `v0.4.0` tag, and bumped all 8 workspace crates, `Cargo.lock`, and `noctalia-plugin/smart-connect/manifest.json` to `0.5.0-dev`.
+
+### Fixed
+
+- **Clean GUI shutdown & helper orphan prevention** (`gui/src/files.rs`, `gui/src/share.rs`, `gui/src/main.rs`, `gui/src/window.rs`):
+  - Added `glib::unix_signal_add_local` handlers for `SIGTERM`/`SIGINT` (`#[cfg(unix)]`) calling `ctrl.shutdown()` and `app.quit()`.
+  - Added async-signal-safe `pre_exec` hooks (`SIGINT`/`SIGTERM` `SIG_DFL` + `prctl(PR_SET_PDEATHSIG, SIGTERM)`) on `smartconnect-files mount` and `serve` so helpers cannot outlive `smartconnect-gui`.
+  - Added bounded `terminate_and_wait` fallback to `SIGKILL` and `cleanup_mount(&dir)` in `MountService::shutdown()` so wedged FUSE mounts cannot hang exit, and released `gio::ApplicationHoldGuard` in `AppController::shutdown()`.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added
