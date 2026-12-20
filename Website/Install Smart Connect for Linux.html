@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="color-scheme" content="light">
     <meta name="theme-color" content="#ffffff">
-    <title>Install Smart Connect for Linux (v0.4.0): Motorola Ready For &amp; Smart Connect Companion</title>
+    <title>Install Smart Connect for Linux (v0.5.0): Motorola Ready For &amp; Smart Connect Companion</title>
     <meta name="description"
         content="Official setup guide for Smart Connect for Linux, the open-source Motorola Ready For and Smart Connect companion for Wayland and X11. Mirror apps, extend displays, share mouse control, use your phone camera as a webcam, and sync notifications on Fedora, Ubuntu, Debian, and Arch.">
     <meta name="keywords"
@@ -20,7 +20,7 @@
     <!-- Open Graph / Facebook / Discord / LinkedIn -->
     <meta property="og:locale" content="en_US">
     <meta property="og:type" content="website">
-    <meta property="og:title" content="Install Smart Connect for Linux (v0.4.0)">
+    <meta property="og:title" content="Install Smart Connect for Linux (v0.5.0)">
     <meta property="og:description"
         content="Open-source Motorola Smart Connect and Ready For companion for Linux (Wayland &amp; X11). Screen mirroring, wireless display, Cross Control, webcam, files, and notifications on Fedora, Ubuntu, Debian, and Arch.">
     <meta property="og:url" content="https://lalitmukesh69.github.io/smartconnect-Linux/">
@@ -33,7 +33,7 @@
 
     <!-- Twitter / X -->
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Install Smart Connect for Linux (v0.4.0)">
+    <meta name="twitter:title" content="Install Smart Connect for Linux (v0.5.0)">
     <meta name="twitter:description"
         content="Open-source Motorola Smart Connect and Ready For companion for Linux. Screen mirroring, wireless display, Cross Control, webcam, and file sharing on Fedora, Ubuntu, and Arch.">
     <meta name="twitter:image" content="https://lalitmukesh69.github.io/smartconnect-Linux/og-image.png">
@@ -64,7 +64,7 @@
                 "alternateName": ["Motorola Smart Connect for Linux", "Ready For Linux"],
                 "operatingSystem": "Linux (Fedora, Ubuntu, Debian, Arch Linux)",
                 "applicationCategory": "UtilitiesApplication",
-                "softwareVersion": "0.4.0",
+                "softwareVersion": "0.5.0",
                 "url": "https://lalitmukesh69.github.io/smartconnect-Linux/",
                 "downloadUrl": "https://github.com/Lalitmukesh69/smartconnect-Linux/releases/latest",
                 "license": "https://www.gnu.org/licenses/gpl-3.0.html",
@@ -825,7 +825,7 @@
 
     <header>
         <div class="bar-in">
-            <a class="brand" href="#overview">Smart Connect for Linux<span>v0.4.0</span></a>
+            <a class="brand" href="#overview">Smart Connect for Linux<span>v0.5.0</span></a>
             <a class="gh" href="https://github.com/Lalitmukesh69/smartconnect-Linux" target="_blank"
                 rel="noopener noreferrer">GitHub</a>
         </div>
@@ -1038,8 +1038,8 @@ cd smartconnect-Linux
                             <div class="top"><span>Terminal · download, verify, make executable</span><button
                                     class="copy" type="button">Copy</button></div>
                             <pre tabindex="0"><code>curl -fsSL -o ~/.local/bin/smartconnect-gui \
-  https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.4.0/smartconnect-gui
-echo "dbb56b83ba243def139a6b7d893dcc26a45acacb59cf4d2d60273342bc0064f5  $HOME/.local/bin/smartconnect-gui" | sha256sum -c -
+  https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.5.0/smartconnect-gui
+echo "4e7b740765ff34a655d6e1b0855262ac22c123e28141b1d64aedae8cb6b994e0  $HOME/.local/bin/smartconnect-gui" | sha256sum -c -
 chmod +x ~/.local/bin/smartconnect-gui</code></pre>
                         </div>
                         <p class="mut">The second command should print <code>OK</code>. If it doesn't, delete the file
@@ -1049,23 +1049,23 @@ chmod +x ~/.local/bin/smartconnect-gui</code></pre>
                 <details>
                     <summary>Alternative: prebuilt packages (Flatpak, Fedora RPM, Arch Linux)</summary>
                     <div>
-                        <p class="mut">Download prebuilt <code>v0.4.0</code> release packages from GitHub Releases and verify their SHA-256 checksums before installing.</p>
+                        <p class="mut">Download prebuilt release packages from GitHub Releases and verify their SHA-256 checksums before installing. <code>v0.5.0</code> ships Arch Linux now; Fedora RPM and Flatpak remain on <code>v0.4.0</code> until their <code>v0.5.0</code> builds are added.</p>
                         <div class="code" data-for="fedora">
-                            <div class="top"><span>Terminal · Fedora 44 RPM</span><button class="copy" type="button">Copy</button></div>
+                            <div class="top"><span>Terminal · Fedora 44 RPM (v0.4.0 — v0.5.0 coming soon)</span><button class="copy" type="button">Copy</button></div>
                             <pre tabindex="0"><code>curl -fsSLO https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.4.0/smartconnect-linux-0.4.0-1.fc44.x86_64.rpm
 echo "adfc8fe20b846d74bbbc4b89af12cf2e2fa34586f8f1ffd68c5972f21401fb51  smartconnect-linux-0.4.0-1.fc44.x86_64.rpm" | sha256sum -c -
 sudo dnf install ./smartconnect-linux-0.4.0-1.fc44.x86_64.rpm
 systemctl --user enable --now smartconnectd</code></pre>
                         </div>
                         <div class="code" data-for="arch">
-                            <div class="top"><span>Terminal · Arch Linux package</span><button class="copy" type="button">Copy</button></div>
-                            <pre tabindex="0"><code>curl -fsSLO https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.4.0/smartconnect-linux-0.4.0-1-x86_64.pkg.tar.zst
-echo "bfddee6f3d68be64bd2d668d580ebcba7403b48aaf04329a70cdadfd08a800f4  smartconnect-linux-0.4.0-1-x86_64.pkg.tar.zst" | sha256sum -c -
-sudo pacman -U ./smartconnect-linux-0.4.0-1-x86_64.pkg.tar.zst
+                            <div class="top"><span>Terminal · Arch Linux package (v0.5.0)</span><button class="copy" type="button">Copy</button></div>
+                            <pre tabindex="0"><code>curl -fsSLO https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.5.0/smartconnect-linux-0.5.0-1-x86_64.pkg.tar.zst
+echo "a7eadd7a55951c5fa541175546621cb9ef731e5739bbc8cef83fc6ef48db2a92  smartconnect-linux-0.5.0-1-x86_64.pkg.tar.zst" | sha256sum -c -
+sudo pacman -U ./smartconnect-linux-0.5.0-1-x86_64.pkg.tar.zst
 systemctl --user enable --now smartconnectd</code></pre>
                         </div>
                         <div class="code">
-                            <div class="top"><span>Terminal · Flatpak bundle (any distro)</span><button class="copy" type="button">Copy</button></div>
+                            <div class="top"><span>Terminal · Flatpak bundle (any distro, v0.4.0 — v0.5.0 coming soon)</span><button class="copy" type="button">Copy</button></div>
                             <pre tabindex="0"><code>curl -fsSLO https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.4.0/Smart_Connect-0.4.0-x86_64.flatpak
 echo "b5a83c1e44c36d6f94fd8f9dfbb1f96713ef3b459fd4869fa4dfd9d478bd8b7a  Smart_Connect-0.4.0-x86_64.flatpak" | sha256sum -c -
 flatpak install --user ./Smart_Connect-0.4.0-x86_64.flatpak
@@ -1330,7 +1330,7 @@ update-desktop-database -q ~/.local/share/applications 2&gt;/dev/null || true</c
                 var fwd = q('firewalld'), ufw = q('ufw');
                 var head = { fedora: 'Open TCP port 52020 (TLS WebSocket) and mDNS in firewalld:', ubuntu: 'Open TCP port 52020 (TLS WebSocket) and UDP port 5353 (mDNS) in ufw:', arch: 'Open TCP port 52020 (TLS WebSocket) and mDNS in the active firewall (if firewalld or ufw is enabled):' }[d];
                 var fw = { fedora: 'firewall-cmd --get-active-zones\n' + fwd, ubuntu: ufw, arch: '- For firewalld:\nfirewall-cmd --get-active-zones\n' + fwd + '\n- For ufw:\n' + ufw }[d];
-                return ['Install and set up "Smart Connect for Linux" (v0.4.0) on this Linux machine by running the exact commands below in order. Confirm before running sudo commands if needed, and stop to report any error.', '',
+                return ['Install and set up "Smart Connect for Linux" (v0.5.0) on this Linux machine by running the exact commands below in order. Confirm before running sudo commands if needed, and stop to report any error.', '',
                     '1. Install prerequisites and Rust toolchain (' + names[d] + '):', cmds(d, 'prereq')[0].textContent, '',
                     '2. Enable mDNS discovery and Bluetooth:', one('svc'), '',
                     '3. Clone and run the automated source installer:', one('install'), '',
