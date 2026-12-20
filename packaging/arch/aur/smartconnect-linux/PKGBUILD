@@ -32,9 +32,8 @@ install=smartconnect-linux.install
 # makepkg's default lto option compiles ring's C code as GCC LTO bitcode, which the Rust link
 # cannot resolve (undefined ring_core_* symbols in smartconnect-fex and smartconnect-files).
 options=('!lto')
-# Update sha256sums via updpkgsums (and regenerate .SRCINFO) once the v0.5.0 tag is pushed on GitHub.
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('1d9a05b83d7dab3aa5aa53184c86e898b02827291f0ecb3380bb620d8dbc9a38')
 
 _bins=(smartconnectd smartconnect-mirror smartconnect-crosscontrol smartconnect-display
        smartconnect-webcam smartconnect-files smartconnect-fex smartconnect-gui)
