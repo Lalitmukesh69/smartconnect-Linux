@@ -2,7 +2,7 @@
 %global debug_package %{nil}
 
 Name:           smartconnect-linux
-Version:        0.4.0
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        Unofficial Linux peer for the Motorola Smart Connect phone app
 
@@ -183,6 +183,9 @@ fi
 %{_datadir}/smartconnect-linux/
 
 %changelog
+* Mon Dec 21 2026 Lalit mukesh <lalitmukesh69@users.noreply.github.com> - 0.5.0-1
+- Release v0.5.0: wired zero-BLE USB NCM/RNDIS connectivity, transport-aware failover, helper IP alignment, clean GUI shutdown, and OS isolation guardrails
+
 * Sun Dec 13 2026 Lalit mukesh <lalitmukesh69@users.noreply.github.com> - 0.4.0-1
 - Release v0.4.0: Cast to TV (Miracast), workspace RAM optimization & leak fixes, and System default theme updates
 

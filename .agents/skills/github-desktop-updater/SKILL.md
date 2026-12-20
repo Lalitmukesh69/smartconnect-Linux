@@ -37,9 +37,9 @@ cargo build --release -p smartconnect-gui
 strip target/release/smartconnect-gui
 ```
 
-Calculate SHA-256 checksum:
+Calculate SHA-256 checksum (from inside the output directory so the file has no path prefix):
 ```bash
-sha256sum target/release/smartconnect-gui > target/release/smartconnect-gui.sha256
+(cd target/release && sha256sum smartconnect-gui > smartconnect-gui.sha256)
 cat target/release/smartconnect-gui.sha256
 ```
 
