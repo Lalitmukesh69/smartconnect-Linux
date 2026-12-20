@@ -122,5 +122,18 @@ fn main() -> glib::ExitCode {
         });
     }
 
+    #[cfg(unix)]
+    {
+        for sig in [libc::SIGTERM, libc::SIGINT] {
+            let ctrl = controller.clone();
+            let app = app.clone();
+            glib::unix_signal_add_local(sig, move || {
+                ctrl.shutdown();
+                app.quit();
+                glib::ControlFlow::Break
+            });
+        }
+    }
+
     app.run_with_args(&forwarded)
 }

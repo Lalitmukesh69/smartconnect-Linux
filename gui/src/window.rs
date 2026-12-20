@@ -4709,6 +4709,7 @@ impl AppController {
         if !self.quitting.replace(true) {
             self.teardown_services();
         }
+        self.hold.borrow_mut().take();
     }
 }
 

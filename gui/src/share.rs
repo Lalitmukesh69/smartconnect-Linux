@@ -20,6 +20,7 @@
 
 use std::cell::RefCell;
 use std::fs::File;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::rc::{Rc, Weak};
@@ -101,8 +102,18 @@ fn spawn_serve(dir: &std::path::Path, hidden: bool, read_only: bool) -> Result<C
     cmd.env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
-        .stderr(Stdio::from(log2))
-        .spawn()
+        .stderr(Stdio::from(log2));
+    // SAFETY: only async-signal-safe `signal(2)` and Linux `prctl(PR_SET_PDEATHSIG)` run
+    // between `fork` and `exec` so `smartconnect-files serve` cannot survive GUI death.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGTERM, libc::SIG_DFL);
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    cmd.spawn()
         .map_err(|e| format!("Could not start {}: {e}", bin.display()))
 }
 

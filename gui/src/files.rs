@@ -22,6 +22,7 @@ use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::rc::{Rc, Weak};
@@ -199,15 +200,49 @@ fn spawn_mount(dir: &Path) -> Result<Child, String> {
     let bin = binary(BIN);
     let log = File::create(log_path()).map_err(|e| format!("could not open the mount log: {e}"))?;
     let log2 = log.try_clone().map_err(|e| format!("could not open the mount log: {e}"))?;
-    Command::new(&bin)
-        .arg("mount")
+    let mut cmd = Command::new(&bin);
+    cmd.arg("mount")
         .arg("--mountpoint")
         .arg(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
-        .stderr(Stdio::from(log2))
-        .spawn()
+        .stderr(Stdio::from(log2));
+    // SAFETY: only async-signal-safe `signal(2)` and Linux `prctl(PR_SET_PDEATHSIG)` run
+    // between `fork` and `exec` so a wedged FUSE helper cannot outlive `smartconnect-gui`.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGTERM, libc::SIG_DFL);
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    cmd.spawn()
         .map_err(|e| format!("Could not start {}: {e}", bin.display()))
+}
+
+fn terminate_and_wait(mut child: Child, grace_iters: usize) {
+    for _ in 0..grace_iters {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => break,
+        }
+    }
+    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: SIGTERM to our own, not-yet-reaped child.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+    }
+    for _ in 0..20 {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => break,
+        }
+    }
+    // Never hang close/quit indefinitely on an unresponsive FUSE helper.
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -635,23 +670,12 @@ impl MountService {
     }
 
     fn reap_child(&self) {
-        let Some(mut child) = self.st.borrow_mut().child.take() else { return };
-        for _ in 0..25 {
-            match child.try_wait() {
-                Ok(Some(_)) => return,
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                Err(_) => break,
-            }
-        }
-        if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-            // SAFETY: SIGTERM to our own, not-yet-reaped child.
-            unsafe { libc::kill(pid, libc::SIGTERM) };
-        }
-        let _ = child.wait();
+        let Some(child) = self.st.borrow_mut().child.take() else { return };
+        terminate_and_wait(child, 25);
     }
 
-    /// Synchronous unmount for app Quit: `fusermount3 -u`, then reap the child, so no stale mount is
-    /// left. A no-op when nothing is mounted. Closing the window to the tray never calls this.
+    /// Synchronous unmount for app Quit: `fusermount3 -u`, then reap/kill the child cleanly so no
+    /// wedged FUSE mount keeps `smartconnect-gui` or GIO threads hung. Closing to tray skips this.
     pub fn shutdown(&self) {
         self.share.shutdown();
         let (child, dir) = {
@@ -663,19 +687,9 @@ impl MountService {
             (st.child.take(), std::mem::take(&mut st.dir))
         };
         let _ = fusermount_unmount(&dir);
-        if let Some(mut child) = child {
-            for _ in 0..50 {
-                match child.try_wait() {
-                    Ok(Some(_)) => return,
-                    Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                    Err(_) => break,
-                }
-            }
-            if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-                // SAFETY: SIGTERM to our own, not-yet-reaped child.
-                unsafe { libc::kill(pid, libc::SIGTERM) };
-            }
-            let _ = child.wait();
+        if let Some(child) = child {
+            terminate_and_wait(child, 50);
+            cleanup_mount(&dir);
         }
     }
 
