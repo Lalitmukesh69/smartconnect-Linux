@@ -1,8 +1,8 @@
 //! Integrated Settings page replacing the Preferences, Shortcuts, and About modals.
 //!
-//! Provides five sections (`General`, `Appearance`, `Service & diagnostics`, `Shortcuts`, `About`),
-//! live Day/Night/System theme switching, real daemon/cache diagnostics, and clean navigation back
-//! to the main workspace.
+//! Provides six sections (`General`, `Appearance`, `Files & storage`, `Service & diagnostics`,
+//! `Shortcuts`, `About`), live Day/Night/System theme switching, phone storage mount & SFTP share
+//! controls, real daemon/cache diagnostics, and clean navigation back to the main workspace.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -12,6 +12,7 @@ use adw::prelude::*;
 use gtk::{cairo, gio, glib};
 
 use crate::components::{page_header, page_scroller, surface, surface_row, surface_row_with_helper, toggle_switch};
+use crate::files::{FilesSettingsSection, MountService};
 use crate::icons;
 use crate::lifecycle;
 use crate::prefs;
@@ -57,6 +58,8 @@ pub struct SettingsView {
     dark_notify_id: RefCell<Option<glib::SignalHandlerId>>,
     syncing_appearance: Cell<bool>,
     syncing_general: Cell<bool>,
+    // Files & storage
+    files_section: Rc<FilesSettingsSection>,
     // Service & diagnostics
     service_helper: gtk::Label,
     service_pill: gtk::Box,
@@ -68,7 +71,13 @@ pub struct SettingsView {
 }
 
 impl SettingsView {
-    pub fn build(has_tray: bool, compact_initial: bool, cb: SettingsCallbacks) -> Rc<Self> {
+    pub fn build(
+        has_tray: bool,
+        compact_initial: bool,
+        toasts: &adw::ToastOverlay,
+        files_svc: Rc<MountService>,
+        cb: SettingsCallbacks,
+    ) -> Rc<Self> {
         let cb = Rc::new(cb);
 
         // ── Settings Sidebar ────────────────────────────────────────────────
@@ -109,6 +118,7 @@ impl SettingsView {
         let nav_specs = [
             ("general", IconKind::Sliders, "General"),
             ("appearance", IconKind::Sun, "Appearance"),
+            ("files", IconKind::Folder, "Files & storage"),
             ("diagnostics", IconKind::Activity, "Service & diagnostics"),
             ("shortcuts", IconKind::Keyboard, "Shortcuts"),
             ("about", IconKind::Info, "About"),
@@ -204,7 +214,11 @@ impl SettingsView {
         ) = build_appearance_page();
         content_stack.add_named(&appearance_page, Some("appearance"));
 
-        // 3. Service & diagnostics
+        // 3. Files & storage
+        let (files_page, files_section) = build_files_page(toasts, files_svc);
+        content_stack.add_named(&files_page, Some("files"));
+
+        // 4. Service & diagnostics
         let (
             diag_page,
             service_helper,
@@ -217,11 +231,11 @@ impl SettingsView {
         ) = build_diagnostics_page(&cb);
         content_stack.add_named(&diag_page, Some("diagnostics"));
 
-        // 4. Shortcuts
+        // 5. Shortcuts
         let shortcuts_page = build_shortcuts_page();
         content_stack.add_named(&shortcuts_page, Some("shortcuts"));
 
-        // 5. About
+        // 6. About
         let about_page = build_about_page(&cb);
         content_stack.add_named(&about_page, Some("about"));
 
@@ -249,6 +263,7 @@ impl SettingsView {
             dark_notify_id: RefCell::new(None),
             syncing_appearance: Cell::new(false),
             syncing_general: Cell::new(false),
+            files_section,
             service_helper,
             service_pill,
             service_pill_dot,
@@ -268,6 +283,7 @@ impl SettingsView {
     pub fn switch_tab(self: &Rc<Self>, tab: &str) {
         let target = match tab {
             "appearance" => "appearance",
+            "files" | "storage" => "files",
             "diagnostics" | "service" => "diagnostics",
             "shortcuts" => "shortcuts",
             "about" => "about",
@@ -283,7 +299,9 @@ impl SettingsView {
             }
             icon.queue_draw();
         }
-        if target == "diagnostics" {
+        if target == "files" {
+            self.files_section.refresh_view();
+        } else if target == "diagnostics" {
             self.refresh_cache();
         }
     }
@@ -573,6 +591,7 @@ impl SettingsView {
 
 impl Drop for SettingsView {
     fn drop(&mut self) {
+        self.files_section.detach();
         if let Some(id) = self.dark_notify_id.borrow_mut().take() {
             adw::StyleManager::default().disconnect(id);
         }
@@ -868,6 +887,24 @@ fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     cr.close_path();
 }
 
+fn build_files_page(
+    toasts: &adw::ToastOverlay,
+    files_svc: Rc<MountService>,
+) -> (gtk::Widget, Rc<FilesSettingsSection>) {
+    let (header, _, _) = page_header(
+        "Files & storage",
+        "Phone storage mount, quick folders and SFTP share.",
+        None::<&gtk::Widget>,
+    );
+    let (files_section, files_widget) = FilesSettingsSection::build(toasts, files_svc);
+
+    let col = settings_column();
+    col.append(&header);
+    col.append(&files_widget);
+
+    (page_scroller(&col, CONTENT_MAX_WIDTH).upcast(), files_section)
+}
+
 fn build_diagnostics_page(
     cb: &Rc<SettingsCallbacks>,
 ) -> (
@@ -1018,7 +1055,7 @@ fn build_shortcuts_page() -> gtk::Widget {
         ("Apps", &["Alt", "2"][..]),
         ("Display", &["Alt", "3"][..]),
         ("Webcam", &["Alt", "6"][..]),
-        ("Files", &["Alt", "4"][..]),
+        ("Gallery", &["Alt", "4"][..]),
         ("Notifications", &["Alt", "5"][..]),
         ("Search phone apps", &["Ctrl", "F"][..]),
     ] {
@@ -1137,9 +1174,13 @@ mod tests {
     #[test]
     fn settings_tabs_and_compact_toggle() {
         crate::theme::run_gtk_test(|| {
+            let toasts = adw::ToastOverlay::new();
+            let files_svc = MountService::new();
             let view = SettingsView::build(
                 true,
                 false,
+                &toasts,
+                files_svc,
                 SettingsCallbacks {
                     on_back: Box::new(|| {}),
                     on_start_at_login: Box::new(|_, _| {}),
@@ -1153,6 +1194,8 @@ mod tests {
             );
             view.switch_tab("appearance");
             assert_eq!(view.content_stack.visible_child_name().as_deref(), Some("appearance"));
+            view.switch_tab("files");
+            assert_eq!(view.content_stack.visible_child_name().as_deref(), Some("files"));
             view.switch_tab("diagnostics");
             assert_eq!(view.content_stack.visible_child_name().as_deref(), Some("diagnostics"));
             view.switch_tab("shortcuts");
