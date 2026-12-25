@@ -7,6 +7,7 @@ mod daemon;
 mod crosscontrol;
 mod display;
 mod files;
+mod gallery;
 mod icons;
 mod lastdevice;
 mod lifecycle;

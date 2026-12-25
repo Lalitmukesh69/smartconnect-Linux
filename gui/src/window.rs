@@ -17,7 +17,8 @@ use crate::components::*;
 use crate::crosscontrol::CrossControlPage;
 use crate::daemon::{self, Event, Notification, Reply, Status};
 use crate::display::DisplayPage;
-use crate::files::{FilesPage, MountService};
+use crate::files::MountService;
+use crate::gallery::{GalleryCallbacks, GalleryPage, GalleryViewer};
 use crate::icons::{self, IconSlot, Query};
 use crate::lastdevice::{self, LastDevice};
 use crate::lifecycle::{self, Daemon};
@@ -128,7 +129,7 @@ fn view_title(name: &str) -> &'static str {
         "apps" => "Apps",
         "display" => "Display",
         "webcam" => "Webcam",
-        "files" => "Files",
+        "files" => "Gallery",
         "notifications" => "Notifications",
         _ => "Phone",
     }
@@ -174,7 +175,8 @@ pub struct Ui {
     cast_svc: Rc<CastService>,
     webcam: Rc<WebcamPage>,
     cross: Rc<CrossControlPage>,
-    files: Rc<FilesPage>,
+    gallery: Rc<GalleryPage>,
+    gallery_viewer: Rc<GalleryViewer>,
     files_svc: Rc<MountService>,
     /// Viewer `smartconnect-mirror` process (shared with `AppController` so hiding to tray keeps it running).
     mirror: Rc<RefCell<Option<Mirror>>>,
@@ -830,10 +832,10 @@ impl SidebarNav {
             None,
         );
         let (btn_files, ic_files, row_files, lbl_files, right_files) = Self::nav_button(
-            IconKind::Folder,
-            "Files",
+            IconKind::Image,
+            "Gallery",
             "^4",
-            "Files · Ctrl+4",
+            "Gallery · Ctrl+4",
             None,
         );
         let (btn_notifs, ic_notifs, row_notifs, lbl_notifs, right_notifs) = Self::nav_button(
@@ -1488,7 +1490,7 @@ impl PhonePage {
         let mount_icon = leading_badge(IconKind::Folder);
         let mount_path = gtk::Label::builder().label("~/Phone").build();
         let mount_status = gtk::Label::builder().label("Auto-mount ready").build();
-        let mount_btn = row_action_button("Files", false);
+        let mount_btn = row_action_button("Manage", false);
         let mount_row = surface_row(
             Some(mount_icon.upcast_ref()),
             "Mount location",
@@ -1764,7 +1766,27 @@ impl Ui {
         display_column.append(&cast_w);
         display_column.append(&display_w);
         let display_w = page_scroller(&display_column, crate::tokens::CONTENT_MAX_WIDTH);
-        let (files, files_w) = FilesPage::build(&toasts, rt.files.clone());
+        let weak_slot: Rc<RefCell<Weak<Self>>> = Rc::new(RefCell::new(Weak::new()));
+
+        let (gallery, files_w, gallery_viewer) = GalleryPage::build(
+            &toasts,
+            GalleryCallbacks {
+                on_connect: {
+                    let slot = weak_slot.clone();
+                    Box::new(move || {
+                        if let Some(ui) = slot.borrow().upgrade() {
+                            ui.primary_cta_clicked();
+                        }
+                    })
+                },
+                on_mount: {
+                    let svc = rt.files.clone();
+                    Box::new(move || {
+                        svc.start_mount();
+                    })
+                },
+            },
+        );
 
         views.add_named(&phone_w, Some("phone"));
         views.add_named(&apps_w, Some("apps"));
@@ -1796,8 +1818,6 @@ impl Ui {
 
         let sidebar = SidebarNav::build();
         sidebar.set_compact(compact_initial);
-
-        let weak_slot: Rc<RefCell<Weak<Self>>> = Rc::new(RefCell::new(Weak::new()));
 
         let sidebar_ic = ModernIcon::new(IconKind::MenuSidebar, 16);
         let sidebar_toggle = gtk::Button::builder()
@@ -1867,6 +1887,10 @@ impl Ui {
         main_layout.append(&sidebar_stack);
         main_layout.append(&workspace_overlay);
 
+        let window_overlay = gtk::Overlay::new();
+        window_overlay.set_child(Some(&main_layout));
+        window_overlay.add_overlay(&gallery_viewer.root);
+
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Smart Connect for Linux")
@@ -1875,7 +1899,7 @@ impl Ui {
             .default_height(win_prefs.height)
             .maximized(win_prefs.maximized)
             .css_classes(["sc-root"])
-            .content(&main_layout)
+            .content(&window_overlay)
             .build();
 
         let ml_blur = main_layout.clone();
@@ -1942,7 +1966,8 @@ impl Ui {
             cast_svc,
             webcam,
             cross,
-            files,
+            gallery,
+            gallery_viewer,
             files_svc: rt.files,
             mirror: rt.mirror,
             dismissed: rt.dismissed,
@@ -2044,9 +2069,10 @@ impl Ui {
             }
         });
         let weak = Rc::downgrade(&ui);
-        ui.files.connect_changed(move || {
+        ui.files_svc.connect_changed(move || {
             if let Some(ui) = weak.upgrade() {
                 ui.refresh_phone();
+                ui.sync_gallery_link();
             }
         });
         let weak = Rc::downgrade(&ui);
@@ -2064,9 +2090,14 @@ impl Ui {
             return;
         }
         self.command_palette.close(false);
+        self.gallery_viewer.close();
         self.close_settings();
         self.views.set_visible_child_name(name);
         self.refresh_header_tab();
+        self.sync_tab_visibility();
+        if name == "files" && self.window.is_visible() {
+            self.sync_gallery_link();
+        }
     }
 
     fn refresh_header_tab(&self) {
@@ -2106,6 +2137,7 @@ impl Ui {
         self.apps.set_visible(name == Some("apps"));
         self.display.set_visible(name == Some("display"));
         self.webcam.set_visible(name == Some("webcam"));
+        self.gallery.set_active(name == Some("files") && !self.in_settings());
     }
 
     fn on_tab_visible(self: &Rc<Self>, name: Option<&str>) {
@@ -2115,6 +2147,7 @@ impl Ui {
         }
         match name {
             Some("display") => self.cross.refresh(),
+            Some("files") => self.sync_gallery_link(),
             Some("notifications") => self.load_muted(),
             _ => {}
         }
@@ -2323,6 +2356,7 @@ impl Ui {
     }
 
     fn prepare_destroy(&self) {
+        self.gallery_viewer.close();
         self.apps.dispose();
         self.files_svc.detach_view();
         self.cast.detach();
@@ -2430,7 +2464,7 @@ impl Ui {
             let weak = Rc::downgrade(self);
             btn.connect_clicked(move |_| {
                 if let Some(ui) = weak.upgrade() {
-                    ui.switch_tab("files");
+                    ui.open_settings("files");
                 }
             });
         }
@@ -2542,16 +2576,42 @@ impl Ui {
             }
         });
 
-        // Window Esc key -> close Settings back to workspace
-        let win_key = gtk::EventControllerKey::new();
+        // Window keys: viewer Left/Right/Esc, Gallery subfolder Esc, or Settings Esc.
+        let win_key = gtk::EventControllerKey::builder()
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
         let weak = Rc::downgrade(self);
         win_key.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
-                if let Some(ui) = weak.upgrade() {
-                    if ui.in_settings() && ui.window.visible_dialog().is_none() {
-                        ui.close_settings();
-                        return glib::Propagation::Stop;
+            let Some(ui) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if ui.gallery_viewer.is_open() {
+                return match key {
+                    gdk::Key::Escape => {
+                        ui.gallery_viewer.close();
+                        glib::Propagation::Stop
                     }
+                    gdk::Key::Left => {
+                        ui.gallery_viewer.step(-1);
+                        glib::Propagation::Stop
+                    }
+                    gdk::Key::Right => {
+                        ui.gallery_viewer.step(1);
+                        glib::Propagation::Stop
+                    }
+                    _ => glib::Propagation::Proceed,
+                };
+            }
+            if key == gdk::Key::Escape && ui.window.visible_dialog().is_none() && !ui.command_palette.is_open() {
+                if ui.in_settings() {
+                    ui.close_settings();
+                    return glib::Propagation::Stop;
+                }
+                if ui.root.visible_child_name().as_deref() == Some("main")
+                    && ui.views.visible_child_name().as_deref() == Some("files")
+                    && ui.gallery.go_back()
+                {
+                    return glib::Propagation::Stop;
                 }
             }
             glib::Propagation::Proceed
@@ -2683,7 +2743,7 @@ impl Ui {
             entries.push(CommandEntry::new("tab:apps", format!("Go to Apps — Browse {} apps", self.apps.app_count()), "Navigation", "Ctrl+2", ""));
             entries.push(CommandEntry::new("tab:display", "Go to Display — Cross Control Studio", "Navigation", "Ctrl+3", ""));
             entries.push(CommandEntry::new("tab:webcam", "Go to Webcam — Phone Camera & Setup", "Navigation", "Ctrl+6", "camera v4l2 pipewire"));
-            entries.push(CommandEntry::new("tab:files", "Go to Files — Storage & SFTP Share", "Navigation", "Ctrl+4", ""));
+            entries.push(CommandEntry::new("tab:files", "Go to Gallery — Phone Photos & Videos", "Navigation", "Ctrl+4", "files gallery photos videos"));
             entries.push(CommandEntry::new("tab:notifications", "Go to Notifications — Alert Relay", "Navigation", "Ctrl+5", ""));
 
             let webcam_running = self.webcam.is_running();
@@ -2701,7 +2761,7 @@ impl Ui {
                 entries.push(CommandEntry::new("webcam:torch", "Webcam: Toggle phone torch", "Webcam", "", "light flash"));
             }
 
-            let mounted = self.files.is_mounted();
+            let mounted = self.files_svc.is_mounted();
             let mount_path = format_display_path(&prefs::load().files.mount_path());
             entries.push(CommandEntry::new(
                 "action:mount",
@@ -2731,6 +2791,7 @@ impl Ui {
 
         entries.push(CommandEntry::new("action:prefs", "Open Settings", "Settings", "Ctrl+,", "preferences general"));
         entries.push(CommandEntry::new("action:appearance", "Appearance & Night mode", "Settings", "", "theme dark light system"));
+        entries.push(CommandEntry::new("action:files-settings", "Files & Storage Settings", "Settings", "", "mount fuse sftp share folder"));
         entries.push(CommandEntry::new("action:service", "Service & Diagnostics", "Settings", "", "daemon smartconnectd cache icons config"));
         entries.push(CommandEntry::new("action:updates", "Check for Updates…", "Application", "GitHub", "software update release version changelog"));
         entries.push(CommandEntry::new("action:developer", "About Developer — Lalit mukesh (@Lalitmukesh69)", "Developer", "GitHub", "github bio berlin"));
@@ -2764,8 +2825,8 @@ impl Ui {
                 "webcam:switch" => self.webcam.switch_camera(),
                 "webcam:torch" => self.webcam.toggle_torch(),
                 "action:mount" => {
-                    self.switch_tab("files");
-                    self.files.toggle_mount();
+                    self.open_settings("files");
+                    self.files_svc.toggle_mount();
                 }
                 "action:cast" => {
                     self.switch_tab("display");
@@ -2775,6 +2836,7 @@ impl Ui {
                 "action:pair" => self.open_pair_dialog(),
                 "action:prefs" => self.open_settings("general"),
                 "action:appearance" => self.open_settings("appearance"),
+                "action:files-settings" => self.open_settings("files"),
                 "action:service" => self.open_settings("diagnostics"),
                 "action:updates" => self.open_updates_dialog(),
                 "action:developer" => self.open_developer_dialog(),
@@ -2857,8 +2919,8 @@ impl Ui {
             ("Radios", radio_txt),
             ("Apps & icons", format!("{app_cnt} apps · {icon_cnt} cached icons")),
             ("Webcam", self.webcam.summary_line()),
-            ("Mount path", format!("{} ({})", format_display_path(&p.files.mount_path()), self.files.mount_status_label())),
-            ("Shared path", format!("{} ({})", format_display_path(&p.files.share_path()), self.files.share_status_label())),
+            ("Mount path", format!("{} ({})", format_display_path(&p.files.mount_path()), self.files_svc.mount_status_label())),
+            ("Shared path", format!("{} ({})", format_display_path(&p.files.share_path()), self.files_svc.share_status_label())),
         ];
         palette::present_telemetry_dialog(&self.window, &rows);
     }
@@ -3064,6 +3126,8 @@ impl Ui {
         let built = SettingsView::build(
             self.has_tray.get(),
             self.sidebar.is_compact(),
+            &self.toasts,
+            self.files_svc.clone(),
             SettingsCallbacks {
                 on_back: Box::new(move || {
                     if let Some(ui) = s_back.upgrade() {
@@ -3115,20 +3179,24 @@ impl Ui {
 
     fn open_settings(&self, tab: &str) {
         self.command_palette.close(false);
+        self.gallery_viewer.close();
         let settings = self.ensure_settings();
         settings.switch_tab(tab);
         self.refresh_settings_diagnostics();
         self.sidebar_stack.set_visible_child_name("settings");
         self.content_stack.set_visible_child_name("settings");
+        self.sync_tab_visibility();
     }
 
     fn close_settings(&self) {
         self.sidebar_stack.set_visible_child_name("workspace");
         self.content_stack.set_visible_child_name("workspace");
+        self.files_svc.detach_view();
         if let Some(settings) = self.settings.borrow_mut().take() {
             self.content_stack.remove(&settings.content_stack);
             self.sidebar_stack.remove(&settings.sidebar_root);
         }
+        self.sync_tab_visibility();
     }
 
     fn refresh_settings_diagnostics(&self) {
@@ -3305,6 +3373,16 @@ impl Ui {
         }
     }
 
+    fn sync_gallery_link(&self) {
+        self.gallery.notify_link_changed(
+            self.files_svc.is_connected(),
+            self.files_svc.is_mounted(),
+            self.files_svc.is_mounting(),
+            self.files_svc.active_mount_dir(),
+            self.files_svc.mount_banner(),
+        );
+    }
+
     fn set_down(self: &Rc<Self>) {
         if self.state.borrow().starting {
             self.refresh_tray();
@@ -3315,7 +3393,8 @@ impl Ui {
         self.display.set_connected(false);
         self.webcam.set_connected(false);
         self.cross.set_connected(false);
-        self.files.set_connected(false);
+        self.files_svc.set_connected(false);
+        self.sync_gallery_link();
         self.cast_svc.set_phone_link(false, None, None);
         {
             let mut st = self.state.borrow_mut();
@@ -3373,7 +3452,8 @@ impl Ui {
         self.display.set_connected(connected);
         self.webcam.set_connected(connected);
         self.cross.set_connected(connected);
-        self.files.set_connected(connected);
+        self.files_svc.set_connected(connected);
+        self.sync_gallery_link();
         self.cast_svc.set_phone_link(connected, pc_address.as_deref(), phone_name.as_deref());
         self.root.set_visible_child_name("main");
         self.refresh_header_tab();
@@ -3584,9 +3664,9 @@ impl Ui {
         }
         let fp = prefs::load().files;
         p.mount_path.set_label(&format_display_path(&fp.mount_path()));
-        p.mount_status.set_label(&self.files.mount_status_label());
+        p.mount_status.set_label(&self.files_svc.mount_status_label());
         p.share_path.set_label(&format_display_path(&fp.share_path()));
-        p.share_status.set_label(&self.files.share_status_label());
+        p.share_status.set_label(&self.files_svc.share_status_label());
         p.webcam_status.set_label(&self.webcam.summary_line());
         p.webcam_btn.set_label(if self.webcam.is_running() { "Manage" } else { "Open" });
 
