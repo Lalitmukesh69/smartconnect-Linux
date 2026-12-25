@@ -1762,6 +1762,302 @@ dialog.sc-dialog floating-sheet > sheet box.sc-dialog {
   color: var(--text);
 }
 
+/* ── Gallery & Full-Window Media Viewer ───────────────────────────────────── */
+
+window.sc-root button.sc-gallery-folder {
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  border-radius: 14px;
+  padding: 10px 8px;
+  box-shadow: none;
+  transition: background-color var(--motion-hover) ease;
+}
+
+window.sc-root button.sc-gallery-folder.sc-gallery-folder-root {
+  padding: 12px 8px;
+}
+
+window.sc-root button.sc-gallery-folder:hover {
+  background-color: var(--sunken);
+}
+
+window.sc-root button.sc-gallery-folder:focus-visible {
+  background-color: var(--sunken);
+}
+
+window.sc-root button.sc-gallery-folder:active {
+  background-color: var(--active-fill);
+}
+
+.sc-gallery-folder-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  line-height: 1.25;
+}
+
+.sc-gallery-section-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.sc-gallery-section-meta {
+  font-size: var(--text-sm);
+  font-weight: 400;
+  color: var(--text-faint);
+}
+
+window.sc-root button.sc-gallery-back {
+  background-color: var(--surface);
+  background-image: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  color: var(--text);
+  box-shadow: none;
+  transition: background-color var(--motion-hover) ease, border-color var(--motion-hover) ease;
+}
+
+window.sc-root button.sc-gallery-back:hover {
+  background-color: var(--raised);
+  border-color: var(--border);
+}
+
+window.sc-root button.sc-gallery-crumb {
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  padding: 2px 4px;
+  border-radius: 6px;
+  min-height: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: 400;
+  transition: background-color var(--motion-hover) ease, color var(--motion-hover) ease;
+}
+
+window.sc-root button.sc-gallery-crumb:hover {
+  background-color: var(--sunken);
+  color: var(--text-strong);
+}
+
+.sc-gallery-crumb-sep {
+  font-size: var(--text-sm);
+  font-weight: 400;
+  color: var(--text-faint);
+}
+
+.sc-gallery-crumb-current {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text);
+  padding: 2px 4px;
+}
+
+window.sc-root button.toggle.sc-gallery-filter {
+  background-color: var(--surface);
+  background-image: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  padding: 0 18px;
+  min-height: 36px;
+  font-size: var(--text-md);
+  font-weight: 500;
+  color: var(--text-muted);
+  box-shadow: none;
+  transition: background-color var(--motion-hover) ease, color var(--motion-hover) ease, border-color var(--motion-hover) ease;
+}
+
+window.sc-root button.toggle.sc-gallery-filter:hover {
+  background-color: var(--raised);
+  color: var(--text);
+}
+
+window.sc-root button.toggle.sc-gallery-filter:checked,
+window.sc-root button.toggle.sc-gallery-filter:checked:hover {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+window.sc-root button.sc-gallery-thumb {
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  border-radius: 10px;
+  padding: 0;
+  box-shadow: none;
+}
+
+.sc-gallery-tile-frame {
+  border-radius: 10px;
+  background-color: var(--sunken);
+}
+
+.sc-gallery-tile-failed {
+  background-color: var(--sunken);
+  color: var(--text-muted);
+  border-radius: 10px;
+  padding: 10px;
+}
+
+.sc-gallery-fail-ext {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  background-color: var(--active-fill);
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+
+.sc-gallery-fail-name {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.sc-gallery-video-badge {
+  background-color: rgba(0, 0, 0, 0.72);
+  color: rgba(255, 255, 255, 0.96);
+  border-radius: var(--radius-pill);
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  font-feature-settings: "tnum" 1;
+}
+
+.sc-gallery-video-badge .sc-vec-icon {
+  color: rgba(255, 255, 255, 0.96);
+}
+
+window.sc-root button.sc-gallery-more {
+  background-color: var(--surface);
+  background-image: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  padding: 0 24px;
+  min-width: 140px;
+  min-height: 40px;
+  font-size: var(--text-md);
+  font-weight: 500;
+  color: var(--text-strong);
+  box-shadow: none;
+  transition: background-color var(--motion-hover) ease, border-color var(--motion-hover) ease;
+}
+
+window.sc-root button.sc-gallery-more:hover {
+  background-color: var(--raised);
+  border-color: var(--border);
+}
+
+window.sc-root button.sc-gallery-more:disabled {
+  opacity: 0.72;
+}
+
+.sc-gallery-state-title {
+  font-size: var(--text-lg);
+  font-weight: 500;
+  color: var(--text-strong);
+}
+
+.sc-gallery-state-desc {
+  font-size: var(--text-md);
+  color: var(--text-muted);
+}
+
+.sc-gallery-viewer {
+  background-color: rgba(8, 10, 10, 0.90);
+  color: rgba(255, 255, 255, 0.96);
+}
+
+.sc-gallery-viewer-title {
+  font-size: var(--text-md);
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.96);
+}
+
+.sc-gallery-viewer-meta {
+  font-size: var(--text-sm);
+  font-weight: 400;
+  color: rgba(255, 255, 255, 0.68);
+}
+
+.sc-gallery-viewer-media {
+  border-radius: 12px;
+  background-color: rgba(255, 255, 255, 0.04);
+}
+
+window.sc-root button.sc-gallery-viewer-btn {
+  background-color: rgba(255, 255, 255, 0.12);
+  background-image: none;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: var(--radius-pill);
+  padding: 0 18px;
+  min-height: 36px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.96);
+  box-shadow: none;
+  transition: background-color var(--motion-hover) ease, border-color var(--motion-hover) ease;
+}
+
+window.sc-root button.sc-gallery-viewer-btn:hover {
+  background-color: rgba(255, 255, 255, 0.20);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+window.sc-root button.sc-gallery-viewer-circle {
+  background-color: rgba(255, 255, 255, 0.12);
+  background-image: none;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: var(--radius-pill);
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  color: rgba(255, 255, 255, 0.96);
+  box-shadow: none;
+  transition: background-color var(--motion-hover) ease, border-color var(--motion-hover) ease;
+}
+
+window.sc-root button.sc-gallery-viewer-circle:hover {
+  background-color: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.30);
+}
+
+window.sc-root button.sc-gallery-viewer-circle:disabled {
+  opacity: 0.30;
+}
+
+window.sc-root button.sc-gallery-viewer-play {
+  background-color: rgba(0, 0, 0, 0.68);
+  background-image: none;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: var(--radius-pill);
+  min-width: 68px;
+  min-height: 68px;
+  padding: 0;
+  color: rgba(255, 255, 255, 0.98);
+  box-shadow: none;
+  transition: background-color var(--motion-hover) ease;
+}
+
+window.sc-root button.sc-gallery-viewer-play:hover {
+  background-color: rgba(0, 0, 0, 0.84);
+}
+
+.sc-gallery-viewer-note {
+  background-color: rgba(0, 0, 0, 0.72);
+  border-radius: 12px;
+  padding: 12px 16px;
+  color: rgba(255, 255, 255, 0.92);
+  font-size: var(--text-sm);
+}
+
 /* ── Focus Ring (2px teal outline with 2px offset; placed after button rules) ─ */
 
 window.sc-root button:focus-visible,
@@ -2046,6 +2342,12 @@ pub enum IconKind {
     Info,
     Github,
     XLogo,
+    Image,
+    ImageOff,
+    Play,
+    ChevronLeft,
+    Download,
+    Film,
 }
 
 /// A sharp, resolution-independent modern stroke icon that dynamically follows CSS `color`.
@@ -2627,6 +2929,73 @@ fn draw_icon(cr: &cairo::Context, kind: IconKind, rgba: (f64, f64, f64, f64)) {
             let _ = cr.stroke();
             cr.move_to(18.0, 6.0);
             cr.line_to(6.0, 18.0);
+            let _ = cr.stroke();
+        }
+        IconKind::Image => {
+            rounded_rect(cr, 3.5, 4.5, 17.0, 15.0, 2.5);
+            let _ = cr.stroke();
+            cr.arc(8.5, 9.2, 1.5, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+            cr.move_to(4.2, 16.8);
+            cr.line_to(9.2, 12.2);
+            cr.line_to(13.2, 15.6);
+            cr.line_to(16.0, 13.0);
+            cr.line_to(19.8, 16.6);
+            let _ = cr.stroke();
+        }
+        IconKind::ImageOff => {
+            rounded_rect(cr, 3.5, 4.5, 17.0, 15.0, 2.5);
+            let _ = cr.stroke();
+            cr.move_to(4.5, 17.0);
+            cr.line_to(9.0, 12.8);
+            cr.line_to(12.2, 15.4);
+            let _ = cr.stroke();
+            cr.move_to(3.0, 3.0);
+            cr.line_to(21.0, 21.0);
+            let _ = cr.stroke();
+        }
+        IconKind::Play => {
+            cr.move_to(8.0, 5.5);
+            cr.line_to(19.0, 12.0);
+            cr.line_to(8.0, 18.5);
+            cr.close_path();
+            let _ = cr.fill();
+        }
+        IconKind::ChevronLeft => {
+            cr.move_to(15.0, 6.0);
+            cr.line_to(9.0, 12.0);
+            cr.line_to(15.0, 18.0);
+            let _ = cr.stroke();
+        }
+        IconKind::Download => {
+            cr.move_to(12.0, 4.0);
+            cr.line_to(12.0, 15.0);
+            let _ = cr.stroke();
+            cr.move_to(7.5, 10.5);
+            cr.line_to(12.0, 15.0);
+            cr.line_to(16.5, 10.5);
+            let _ = cr.stroke();
+            cr.move_to(5.0, 19.0);
+            cr.line_to(19.0, 19.0);
+            let _ = cr.stroke();
+        }
+        IconKind::Film => {
+            rounded_rect(cr, 3.5, 4.5, 17.0, 15.0, 2.2);
+            let _ = cr.stroke();
+            cr.move_to(7.5, 4.5);
+            cr.line_to(7.5, 19.5);
+            let _ = cr.stroke();
+            cr.move_to(16.5, 4.5);
+            cr.line_to(16.5, 19.5);
+            let _ = cr.stroke();
+            cr.move_to(3.5, 9.5);
+            cr.line_to(7.5, 9.5);
+            cr.move_to(3.5, 14.5);
+            cr.line_to(7.5, 14.5);
+            cr.move_to(16.5, 9.5);
+            cr.line_to(20.5, 9.5);
+            cr.move_to(16.5, 14.5);
+            cr.line_to(20.5, 14.5);
             let _ = cr.stroke();
         }
     }
