@@ -126,17 +126,37 @@ window.sc-root headerbar.sc-header.sc-header-scrolled {
 window.sc-root headerbar.sc-header windowcontrols button {
   min-width: 28px;
   min-height: 28px;
-  margin: 0 4px;
+  margin: 0 2px;
   padding: 0;
   border-radius: var(--radius-pill);
   background-color: transparent;
   background-image: none;
+  box-shadow: none;
   color: var(--text-muted);
+}
+
+window.sc-root headerbar.sc-header windowcontrols button > image {
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: var(--radius-pill);
+  background-image: none;
   transition: background-color 120ms ease, color 120ms ease;
 }
 
-window.sc-root headerbar.sc-header windowcontrols button:hover {
+window.sc-root headerbar.sc-header windowcontrols button:hover,
+window.sc-root headerbar.sc-header windowcontrols button:active {
+  background-color: transparent;
+  background-image: none;
+  color: var(--text);
+}
+
+window.sc-root headerbar.sc-header windowcontrols button:hover > image {
   background-color: var(--sunken);
+  color: var(--text);
+}
+
+window.sc-root headerbar.sc-header windowcontrols button:active > image {
+  background-color: var(--active-fill);
   color: var(--text);
 }
 
