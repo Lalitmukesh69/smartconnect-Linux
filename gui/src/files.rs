@@ -1,8 +1,13 @@
-//! Files page: the phone's storage as a read-only FUSE mount, through `smartconnect-files` (svc
-//! File Station).
+//! Files page & storage supervisor (`smartconnect-files`, svc File Station).
+//!
+//! - [`MountService`] is the non-GTK supervisor owned by `AppController`, so `--background` and
+//!   tray mode keep mounts and SFTP sharing alive even when the window or Settings is closed.
+//! - [`FilesSettingsSection`] hosts the phone storage mount, quick folders, storage settings, and
+//!   [`ShareSection`] (`share.rs`) inside **Settings → Files & storage**.
+//! - [`FilesPage`] is the clean main-workspace **Files** view prepared for the in-app Gallery.
 //!
 //! `smartconnect-files mount --mountpoint DIR` runs in the foreground and blocks until the mount is
-//! torn down, so the page runs it as a tracked child: its stdout/stderr go to
+//! torn down, so `MountService` runs it as a tracked child: its stdout/stderr go to
 //! `$XDG_RUNTIME_DIR/smartconnect-files.log`, and a timer polls the child and the mount point.
 //!   - the child exits quickly (phone not connected, handshake failed) → read the last log line and
 //!     show it in the error banner, back to the unmounted state;
@@ -10,13 +15,11 @@
 //!     Unmount, plus the quick-folder shortcuts).
 //!
 //! Unmount is `fusermount3 -u DIR`, then the child is reaped (SIGTERM if it lingers). Closing the
-//! window to the tray keeps the mount; only Quit tears it down (see [`FilesPage::shutdown`], called
-//! from `window::Ui::shutdown`).
+//! window to the tray keeps the mount; only Quit tears it down (see [`MountService::shutdown`],
+//! called from `window::Ui::shutdown`).
 //!
 //! The mount folder and the "mount automatically when connected" choice are remembered in
 //! `gui.json` (see `prefs.rs`); the default folder is `~/Phone`.
-//!
-//! Below the mount settings, [`ShareSection`] (`share.rs`) shares a PC folder with the phone.
 
 use std::cell::{Cell, RefCell};
 use std::fs::File;
@@ -287,7 +290,7 @@ pub struct MountService {
     watching: Cell<bool>,
     ticks: Cell<u32>,
     stale_cleaned: Cell<bool>,
-    view: RefCell<Weak<FilesPage>>,
+    view: RefCell<Weak<FilesSettingsSection>>,
     on_changed: RefCell<Option<Box<dyn Fn()>>>,
 }
 
@@ -347,7 +350,7 @@ impl MountService {
         });
     }
 
-    fn attach(&self, view: &Rc<FilesPage>) {
+    fn attach(&self, view: &Rc<FilesSettingsSection>) {
         *self.view.borrow_mut() = Rc::downgrade(view);
     }
 
@@ -383,8 +386,29 @@ impl MountService {
         }
     }
 
+    pub fn is_connected(&self) -> bool {
+        self.st.borrow().connected
+    }
+
+    pub fn is_mounting(&self) -> bool {
+        self.st.borrow().phase == Phase::Mounting
+    }
+
     pub fn is_mounted(&self) -> bool {
         self.st.borrow().phase == Phase::Mounted
+    }
+
+    pub fn active_mount_dir(&self) -> PathBuf {
+        let st = self.st.borrow();
+        if st.phase == Phase::Mounted && !st.dir.as_os_str().is_empty() {
+            st.dir.clone()
+        } else {
+            prefs::load().files.mount_path()
+        }
+    }
+
+    pub fn mount_banner(&self) -> Option<String> {
+        self.st.borrow().banner.clone()
     }
 
     pub fn mount_status_label(&self) -> String {
@@ -708,7 +732,9 @@ impl MountService {
     }
 }
 
-pub struct FilesPage {
+/// Phone storage mount, quick folders, storage preferences, and SFTP share controls rendered
+/// inside **Settings → Files & storage**.
+pub struct FilesSettingsSection {
     toasts: adw::ToastOverlay,
     banner: adw::Banner,
     notice: gtk::Box,
@@ -730,13 +756,11 @@ pub struct FilesPage {
     syncing: Cell<bool>,
 }
 
-impl FilesPage {
+impl FilesSettingsSection {
     pub fn build(toasts: &adw::ToastOverlay, service: Rc<MountService>) -> (Rc<Self>, gtk::Widget) {
-        // Page Header
-        let (header, _, _) = page_header("Files", "Storage and SFTP share", None::<&gtk::Widget>);
-
         // Notice when phone is disconnected
         let notice = notice_banner(IconKind::Smartphone, "Phone storage is available when connected. Connect from the sidebar to browse.");
+        notice.set_margin_bottom(crate::tokens::SPACE_6);
 
         // ── 1. Phone Storage Section: ONE Surface ─────────────────────────────
         let icon = ModernIcon::new(IconKind::Folder, 20);
@@ -885,19 +909,15 @@ impl FilesPage {
             .build();
         settings_group.add(&location);
         settings_group.add(&auto_mount);
+        settings_group.set_margin_bottom(crate::tokens::SPACE_10);
 
         // ── 4. SFTP Server Section ───────────────────────────────────────────
         let (share, share_widget) = ShareSection::build(toasts, service.share_service());
 
         let column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(crate::tokens::SPACE_10)
-            .margin_top(crate::tokens::CONTENT_PAD_TOP)
-            .margin_bottom(crate::tokens::CONTENT_PAD_BOTTOM)
-            .margin_start(crate::tokens::CONTENT_PAD_HORIZ)
-            .margin_end(crate::tokens::CONTENT_PAD_HORIZ)
+            .spacing(0)
             .build();
-        column.append(&header);
         column.append(&notice);
         column.append(&storage_section);
         column.append(&quick_group);
@@ -930,7 +950,16 @@ impl FilesPage {
         page.refresh();
         page.service.clean_stale_async();
 
-        (page, page_scroller(&column, crate::tokens::CONTENT_MAX_WIDTH).upcast())
+        (page, column.upcast())
+    }
+
+    pub fn detach(&self) {
+        self.service.detach_view();
+    }
+
+    pub fn refresh_view(&self) {
+        self.sync_from_prefs();
+        self.refresh();
     }
 
     fn connect_signals(self: &Rc<Self>, change: &gtk::Button) {
@@ -964,30 +993,6 @@ impl FilesPage {
                 p.save_auto_mount(row.is_active());
             }
         });
-    }
-
-    pub fn set_connected(&self, connected: bool) {
-        self.service.set_connected(connected);
-    }
-
-    pub fn connect_changed(&self, f: impl Fn() + 'static) {
-        self.service.connect_changed(f);
-    }
-
-    pub fn is_mounted(&self) -> bool {
-        self.service.is_mounted()
-    }
-
-    pub fn mount_status_label(&self) -> String {
-        self.service.mount_status_label()
-    }
-
-    pub fn share_status_label(&self) -> String {
-        self.service.share_status_label()
-    }
-
-    pub fn toggle_mount(&self) {
-        self.service.toggle_mount();
     }
 
     /// Sets the Storage widgets from the preferences.
