@@ -32,7 +32,7 @@ install=smartconnect-linux.install
 # cannot resolve (undefined ring_core_* symbols in smartconnect-fex and smartconnect-files).
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('1d9a05b83d7dab3aa5aa53184c86e898b02827291f0ecb3380bb620d8dbc9a38')
+sha256sums=('ee32628f1c0dd6106e982e3865423b41447ee2a5f59e3dbad683035153504148')
 
 _bins=(smartconnectd smartconnect-mirror smartconnect-crosscontrol smartconnect-display
        smartconnect-webcam smartconnect-files smartconnect-fex smartconnect-gui)

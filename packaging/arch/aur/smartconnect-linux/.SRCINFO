@@ -41,6 +41,6 @@ pkgbase = smartconnect-linux
 	optdepends = noctalia-shell: the Smart Connect panel plugin (AUR)
 	options = !lto
 	source = smartconnect-linux-0.6.0.tar.gz::https://github.com/Lalitmukesh69/smartconnect-Linux/archive/refs/tags/v0.6.0.tar.gz
-	sha256sums = 1d9a05b83d7dab3aa5aa53184c86e898b02827291f0ecb3380bb620d8dbc9a38
+	sha256sums = ee32628f1c0dd6106e982e3865423b41447ee2a5f59e3dbad683035153504148
 
 pkgname = smartconnect-linux
