@@ -40,7 +40,8 @@ if command -v flatpak-builder >/dev/null 2>&1; then
     --repo="$REPO_DIR" "$BUILD_DIR" "$MANIFEST"
 
   say "Exporting standalone Flatpak bundle to $DIST_DIR/$BUNDLE_NAME"
-  flatpak build-bundle "$REPO_DIR" "$DIST_DIR/$BUNDLE_NAME" "$APP_ID"
+  flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+    "$REPO_DIR" "$DIST_DIR/$BUNDLE_NAME" "$APP_ID"
   cp -f "$DIST_DIR/$BUNDLE_NAME" "$DIST_DIR/$APP_ID.flatpak"
   (cd "$DIST_DIR" && sha256sum "$BUNDLE_NAME" > "$BUNDLE_NAME.sha256")
 
@@ -106,7 +107,8 @@ if [ -n "$CONTAINER_CMD" ]; then
       fi
       flatpak-builder --force-clean --disable-rofiles-fuse --user --state-dir=/cache/builder \
         --repo=/out/flatpak-repo /cache/flatpak-build /build/packaging/flatpak/dev.smartconnect.Linux.json
-      flatpak build-bundle /out/flatpak-repo /out/$BUNDLE_NAME $APP_ID
+      flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+        /out/flatpak-repo /out/$BUNDLE_NAME $APP_ID
       cp -f /out/$BUNDLE_NAME /out/$APP_ID.flatpak
       (cd /out && sha256sum $BUNDLE_NAME > $BUNDLE_NAME.sha256)
       if [ \"\$(awk 'NR==1{print \$2}' /proc/self/uid_map)\" = \"0\" ]; then

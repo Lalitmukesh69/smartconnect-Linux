@@ -151,14 +151,24 @@ pub enum Firewall {
     UfwMaybe,
 }
 
+fn host_cmd(program: &str) -> Command {
+    if crate::cast::in_flatpak() {
+        let mut c = Command::new("flatpak-spawn");
+        c.arg("--host").arg(program);
+        c
+    } else {
+        Command::new(program)
+    }
+}
+
 fn active(unit: &str) -> bool {
-    Command::new("systemctl").args(["is-active", "--quiet", unit]).stdin(Stdio::null()).status().is_ok_and(|s| s.success())
+    host_cmd("systemctl").args(["is-active", "--quiet", unit]).stdin(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 /// Read-only: never asks for authentication.
 pub fn firewall() -> Firewall {
     if active("firewalld") {
-        let open = Command::new("firewall-cmd")
+        let open = host_cmd("firewall-cmd")
             .arg(format!("--query-port={PORT}/tcp"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -264,7 +274,7 @@ impl FirewallHint {
         glib::spawn_future_local(async move {
             let port = format!("--add-port={PORT}/tcp");
             let ok = gio::spawn_blocking(move || {
-                let run = |args: &[&str]| Command::new("firewall-cmd").args(args).stdin(Stdio::null()).status().is_ok_and(|s| s.success());
+                let run = |args: &[&str]| host_cmd("firewall-cmd").args(args).stdin(Stdio::null()).status().is_ok_and(|s| s.success());
                 run(&["--permanent", &port, "--add-service=mdns"]) && run(&["--reload"])
             })
             .await

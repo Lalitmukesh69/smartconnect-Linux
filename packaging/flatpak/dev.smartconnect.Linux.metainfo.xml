@@ -59,6 +59,16 @@
     <binary>smartconnectd</binary>
   </provides>
   <releases>
+    <release version="0.6.0" date="2026-12-28">
+      <description>
+        <p>
+          Smart Connect for Linux v0.6.0 adds a lazy-loading in-app Gallery with full-window media
+          viewer, moves Files and storage settings into Settings, polishes headerbar window controls,
+          adds full Flatpak host-tool and FUSE mount parity with an embedded Flathub runtime-repo,
+          and promotes core Arch Linux runtime dependencies into depends.
+        </p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-21">
       <description>
         <p>

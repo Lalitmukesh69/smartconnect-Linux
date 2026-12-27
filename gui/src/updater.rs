@@ -88,7 +88,7 @@ impl InstallTarget {
             Self::SharunShared(p) => format!("Portable bundle ({})", format_path_display(p)),
             Self::DirectBinary(p) => format!("User binary ({})", format_path_display(p)),
             Self::AppImage(p) => format!("AppImage ({})", format_path_display(p)),
-            Self::Flatpak => "Flatpak package (managed via flatpak update)".to_owned(),
+            Self::Flatpak => "Flatpak bundle (install new .flatpak from GitHub Releases)".to_owned(),
             Self::SystemReadOnly(p) => format!("System package ({})", format_path_display(p)),
             Self::Unknown(p) => format!("Custom ({})", format_path_display(p)),
         }
@@ -271,7 +271,7 @@ fn updates_cache_dir() -> PathBuf {
 pub fn apply_update(downloaded_temp: &Path, target: &InstallTarget) -> Result<(), String> {
     let dest = match target {
         InstallTarget::SharunShared(p) | InstallTarget::DirectBinary(p) | InstallTarget::AppImage(p) => p,
-        InstallTarget::Flatpak => return Err("Updates inside Flatpak are managed by Flatpak".into()),
+        InstallTarget::Flatpak => return Err("Updates inside Flatpak require installing the new .flatpak bundle".into()),
         InstallTarget::SystemReadOnly(p) => return Err(format!("Cannot write to system directory {}", p.display())),
         InstallTarget::Unknown(p) => p,
     };

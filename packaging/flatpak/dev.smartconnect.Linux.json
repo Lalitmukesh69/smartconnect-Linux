@@ -34,10 +34,8 @@
     "--talk-name=org.freedesktop.Notifications",
     "--talk-name=org.freedesktop.Flatpak",
     "--filesystem=xdg-run/pipewire-0",
-    "--filesystem=xdg-download",
-    "--filesystem=xdg-pictures",
-    "--filesystem=xdg-videos",
-    "--filesystem=xdg-documents"
+    "--filesystem=home",
+    "--filesystem=/run/NetworkManager/devices:ro"
   ],
   "modules": [
     {
@@ -149,6 +147,8 @@
         "install -Dm755 target/release/smartconnect-webcam /app/bin/smartconnect-webcam",
         "install -Dm755 target/release/smartconnect-files /app/bin/smartconnect-files",
         "install -Dm755 target/release/smartconnect-fex /app/bin/smartconnect-fex",
+        "install -Dm755 packaging/flatpak/fusermount3-host.sh /app/bin/fusermount3",
+        "for h in nmcli iw loginctl ip niri hyprctl swaymsg; do install -Dm755 packaging/flatpak/host-exec.sh /app/bin/${h}; done",
         "install -Dm644 packaging/dev.smartconnect.Linux.desktop /app/share/applications/dev.smartconnect.Linux.desktop",
         "install -Dm644 packaging/dev.smartconnect.Display.desktop /app/share/applications/dev.smartconnect.Display.desktop",
         "install -Dm644 packaging/flatpak/dev.smartconnect.Linux.metainfo.xml /app/share/metainfo/dev.smartconnect.Linux.metainfo.xml",

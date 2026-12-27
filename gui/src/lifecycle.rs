@@ -130,6 +130,9 @@ impl Daemon {
 // ── Autostart entry (Start at login) ────────────────────────────────────────
 
 fn config_home() -> PathBuf {
+    if crate::cast::in_flatpak() {
+        return PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config");
+    }
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -152,13 +155,19 @@ pub fn autostart_enabled() -> bool {
 
 /// The autostart desktop entry. `--background` makes the app come up hidden to the tray;
 /// `StartupNotify=false` because there's no window to wait for.
-const AUTOSTART_ENTRY: &str = "\
+fn autostart_entry_for(flatpak_id: Option<&str>) -> String {
+    let exec = match flatpak_id {
+        Some(id) => format!("flatpak run {id} --background"),
+        None => "smartconnect-gui --background".to_owned(),
+    };
+    format!(
+        "\
 [Desktop Entry]
 Type=Application
 Name=Smart Connect
 GenericName=Phone Companion
 Comment=Connect, mirror and reply to notifications from your Motorola phone
-Exec=smartconnect-gui --background
+Exec={exec}
 Icon=dev.smartconnect.Linux
 Terminal=false
 Categories=Network;GTK;
@@ -166,14 +175,21 @@ Keywords=phone;motorola;mirror;notifications;
 StartupNotify=false
 StartupWMClass=dev.smartconnect.Linux
 X-GNOME-Autostart-enabled=true
-";
+"
+    )
+}
 
+#[cfg(test)]
 fn set_autostart_at(path: &Path, on: bool) -> io::Result<()> {
+    set_autostart_entry_at(path, on, &autostart_entry_for(None))
+}
+
+fn set_autostart_entry_at(path: &Path, on: bool, entry: &str) -> io::Result<()> {
     if on {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, AUTOSTART_ENTRY)
+        std::fs::write(path, entry)
     } else {
         match std::fs::remove_file(path) {
             Ok(()) => Ok(()),
@@ -185,7 +201,13 @@ fn set_autostart_at(path: &Path, on: bool) -> io::Result<()> {
 
 /// Adds (`on`) or removes the autostart entry. Removing one that isn't there is not an error.
 pub fn set_autostart(on: bool) -> io::Result<()> {
-    set_autostart_at(&autostart_path(), on)
+    let flatpak_id = crate::cast::in_flatpak().then(|| {
+        std::env::var("FLATPAK_ID")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "dev.smartconnect.Linux".to_owned())
+    });
+    set_autostart_entry_at(&autostart_path(), on, &autostart_entry_for(flatpak_id.as_deref()))
 }
 
 #[cfg(test)]
@@ -240,6 +262,9 @@ mod tests {
         set_autostart_at(&path, false).unwrap();
         assert!(!path.is_file());
         set_autostart_at(&path, false).unwrap();
+
+        let fp = autostart_entry_for(Some("dev.smartconnect.Linux"));
+        assert!(fp.contains("Exec=flatpak run dev.smartconnect.Linux --background"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

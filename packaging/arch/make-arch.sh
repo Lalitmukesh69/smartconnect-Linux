@@ -74,13 +74,14 @@ fi
     if [ "$SRCINFO_ONLY" -eq 0 ]; then
       echo "==> Configuring IPv4 pacman downloader and installing Arch build tools"
       mkdir -p /cache/pacman /cache/cargo /cache/target
-      sed -i "s|^#XferCommand = /usr/bin/curl.*|XferCommand = /usr/bin/curl -4 --retry 3 --retry-delay 2 -sSL -C - -f -o %o %u|" /etc/pacman.conf
+      sed -i "s|^#XferCommand = /usr/bin/curl.*|XferCommand = /usr/bin/curl -4 --connect-timeout 15 --speed-limit 20000 --speed-time 20 --retry 2 --retry-delay 2 -sSL -C - -f -o %o %u|" /etc/pacman.conf
       for attempt in 1 2 3; do
         pacman -Syu --noconfirm --needed --cachedir /cache/pacman \
           base-devel git cargo pkgconf \
-          avahi dbus glib2 glibc gst-plugins-bad gst-plugins-bad-libs \
-          gst-plugins-base-libs gst-plugins-good gstreamer gtk4 \
-          hicolor-icon-theme libadwaita libgcc libnice pango && break
+          avahi bluez dbus fuse3 glib2 glibc gst-libav gst-plugin-pipewire \
+          gst-plugins-bad gst-plugins-bad-libs gst-plugins-base-libs \
+          gst-plugins-good gst-plugins-ugly gstreamer gtk4 \
+          hicolor-icon-theme libadwaita libgcc libnice pango wl-clipboard && break
         echo "pacman attempt $attempt failed, retrying..." >&2
         sleep 2
       done
