@@ -8,6 +8,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-28
+
+### Added
+
+- **In-app Gallery (`Ctrl+4`) & full-window media viewer** (`gui/src/gallery.rs`, `gui/src/window.rs`, `gui/src/theme.rs`, `gui/src/main.rs`): replaced the main **Files** workspace tab with a zero-eager-I/O, folder-first media browser backed by mounted phone storage (`~/Phone`). Lists direct subdirectories only on root load, filters **All** / **Photos** / **Videos**, paginates `50` items per page, loads lazy thumbnails (`2` workers, FNV-1a disk cache, JPEG EXIF prefix read, `ffprobe`/`ffmpeg` video posters & duration badges), and provides `GalleryViewer` with keyboard navigation (`Left`/`Right`/`Esc`), full-res on-demand image loading, `gtk::Video` playback with external player fallback, **Copy**, **Save to computer**, and **Open**.
+- **Files & storage Settings tab** (`gui/src/files.rs`, `gui/src/settings.rs`, `gui/src/window.rs`): extracted `FilesSettingsSection` from `FilesPage`, moved phone storage mounting, quick folders, storage preferences, and PC folder sharing into **Settings → Files & storage**, kept `MountService` owned by `AppController` for tray/`--background` mode, and wired `action:files-settings` and **Manage** links.
+- **Flatpak host-tool & FUSE mount parity** (`packaging/flatpak/host-exec.sh`, `packaging/flatpak/fusermount3-host.sh`, `packaging/flatpak/dev.smartconnect.Linux.json`, `packaging/flatpak/make-flatpak.sh`, `gui/src/setup.rs`, `gui/src/lifecycle.rs`, `gui/src/updater.rs`): embedded `--runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo` in `flatpak build-bundle`, replaced narrow `xdg-*` dirs with `--filesystem=home` plus `--filesystem=/run/NetworkManager/devices:ro`, added `/app/bin/` host-exec wrappers (`nmcli`, `iw`, `loginctl`, `ip`, `niri`, `hyprctl`, `swaymsg`) and `_FUSE_COMMFD`-forwarding `fusermount3`, routed `setup.rs` firewall checks via `flatpak-spawn --host`, fixed Flatpak **Start at login** autostart (`Exec=flatpak run dev.smartconnect.Linux --background`), and clarified Flatpak update text.
+
+### Changed
+
+- **Arch Linux packaging defaults** (`packaging/arch/PKGBUILD`, `packaging/arch/aur/*/PKGBUILD`, `packaging/arch/make-arch.sh`): promoted `bluez`, `fuse3`, `gst-libav`, `gst-plugin-pipewire`, `gst-plugins-ugly`, and `wl-clipboard` into `depends`; added `ffmpeg`, `iw`, and `gnome-network-displays` (AUR / Flathub Flatpak) to `optdepends`; synced `make-arch.sh` and added curl timeouts (`--connect-timeout 15 --speed-limit 20000 --speed-time 20`) to `XferCommand`.
+- **Versioning & housekeeping**: pinned the `v0.5.0` AUR tarball checksum (`08d295e`), committed source demo videos (`5f9842a`), and bumped all 8 workspace crates, `Cargo.lock`, Noctalia plugin, and Arch/RPM/Flatpak manifests to `0.6.0`.
+
+### Fixed
+
+- **Headerbar window controls pill** (`gui/src/theme.rs`): drew the circular `28×28` hover/active highlight on `windowcontrols button > image` with `margin: 0 2px` instead of stretching into an oval on the outer button.
+
 ## [0.5.0] - 2026-12-21
 
 ### Added

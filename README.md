@@ -21,7 +21,7 @@ Unofficial Motorola Smart Connect and Ready For desktop companion for Linux (Way
 
 Smart Connect for Linux connects directly to Motorola's stock **Smart Connect** app (formerly **Ready For**) over local Wi-Fi and Bluetooth LE. Your phone recognizes your Linux desktop the same way it recognizes Motorola's official Windows companion, giving Motorola owners a dedicated alternative on Linux beyond basic notification relays.
 
-Follow the interactive [installation website](https://lalitmukesh69.github.io/smartconnect-Linux/) to install from source across Fedora, Ubuntu, Debian, and Arch Linux, or grab the prebuilt **v0.5.0** **Arch Linux** (`.pkg.tar.zst`) package and standalone `smartconnect-gui` from [GitHub Releases](https://github.com/Lalitmukesh69/smartconnect-Linux/releases/latest) (Flatpak and Fedora RPM/SRPM are currently `v0.4.0`; `v0.5.0` builds will be added later).
+Follow the interactive [installation website](https://lalitmukesh69.github.io/smartconnect-Linux/) to install from source across Fedora, Ubuntu, Debian, and Arch Linux, or grab the prebuilt **v0.6.0** standalone `smartconnect-gui` (plus **Flatpak** and **Arch Linux** `.pkg.tar.zst` packages built from the same codebase) from [GitHub Releases](https://github.com/Lalitmukesh69/smartconnect-Linux/releases/latest).
 
 ## Features
 
@@ -93,37 +93,37 @@ Key: ✅ verified on a physical Motorola phone · 🟡 implemented and unit/mock
 
 ### Supported Environments
 
-- **Packages & Distributions**: Prebuilt **v0.5.0** GitHub Release assets for **Arch Linux** (`.pkg.tar.zst` and AUR metadata) and standalone `smartconnect-gui`, **v0.4.0** prebuilts for **Flatpak** (`Smart_Connect-0.4.0-x86_64.flatpak` on `org.gnome.Platform//50`) and **Fedora** (`.rpm` and offline COPR `.src.rpm`; `v0.5.0` packages coming later), plus the recommended source installer (Fedora, Ubuntu, Debian, Arch) and local `.deb`/`.AppImage` build scripts.
+- **Packages & Distributions**: Prebuilt **v0.6.0** standalone `smartconnect-gui`, **Flatpak** (`Smart_Connect-0.5.0-x86_64.flatpak` on `org.gnome.Platform//50` with host wrappers & `fusermount3` FUSE parity) and **Arch Linux** (`.pkg.tar.zst` and `0.6.0` AUR metadata), **v0.4.0** **Fedora** (`.rpm` and offline COPR `.src.rpm`), plus the recommended source installer (Fedora, Ubuntu, Debian, Arch) and local `.deb`/`.AppImage` build scripts.
 - **Compositors & Desktops**: GNOME 46+, KDE Plasma 6+, Hyprland, sway, and niri (with `vkms` for virtual displays and built-in PipeWire camera support for webcam).
 - **Phones**: Tested with Motorola Edge 50 series and Edge 60 Stylus running stock Smart Connect (09.0.3+), and compatible with Motorola phones that ship stock Smart Connect or Ready For.
 
 ## Quick Start & Installation
 
-> **Recommended:** Install from source using `./packaging/install.sh --enable` below (or the interactive [installation website](https://lalitmukesh69.github.io/smartconnect-Linux/)). Prebuilt **v0.5.0** assets for **Arch Linux (`.pkg.tar.zst`)** and standalone `smartconnect-gui` are staged for [GitHub Releases](https://github.com/Lalitmukesh69/smartconnect-Linux/releases/tag/v0.5.0); Flatpak and Fedora RPM/COPR SRPM remain at `v0.4.0` until `v0.5.0` builds are added later.
+> **Recommended:** Install from source using `./packaging/install.sh --enable` below (or the interactive [installation website](https://lalitmukesh69.github.io/smartconnect-Linux/)). Prebuilt **v0.6.0** standalone `smartconnect-gui` plus updated **Flatpak** and **Arch Linux (`.pkg.tar.zst`)** packages are staged in `dist/` for [GitHub Releases](https://github.com/Lalitmukesh69/smartconnect-Linux/releases/tag/v0.6.0); Fedora RPM/COPR SRPM remains at `v0.4.0`.
 
-### 1. Arch Linux Prebuilt Package (`v0.5.0`)
+### 1. Arch Linux Prebuilt Package (`0.5.0` binary from `v0.6.0` drop)
 
 - **Arch Linux (`.pkg.tar.zst` / AUR):**
   ```sh
-  curl -fsSLO https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.5.0/smartconnect-linux-0.5.0-1-x86_64.pkg.tar.zst
-  echo "a7eadd7a55951c5fa541175546621cb9ef731e5739bbc8cef83fc6ef48db2a92  smartconnect-linux-0.5.0-1-x86_64.pkg.tar.zst" | sha256sum -c -
+  curl -fsSLO https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.6.0/smartconnect-linux-0.5.0-1-x86_64.pkg.tar.zst
+  echo "12934c6ca5f163e39725d562db4175abb17703cff92de94d2df6c0b47566da7e  smartconnect-linux-0.5.0-1-x86_64.pkg.tar.zst" | sha256sum -c -
   sudo pacman -U ./smartconnect-linux-0.5.0-1-x86_64.pkg.tar.zst
   systemctl --user enable --now smartconnectd
   ```
   AUR recipes (`smartconnect-linux` and `smartconnect-linux-git`) live under `packaging/arch/aur/`.
 
-### 2. Flatpak Bundle & Fedora RPM (`v0.4.0` — `v0.5.0` coming later)
+### 2. Flatpak Bundle (`0.5.0` binary from `v0.6.0` drop) & Fedora RPM (`v0.4.0`)
 
-Smart Connect also ships a self-contained **Flatpak** (`dev.smartconnect.Linux`, `org.gnome.Platform//50`) bundling `wl-clipboard`, `avahi` tools (`gdbm`), `xkbcli`, Bluetooth access, and `--talk-name=org.freedesktop.Flatpak` so **Cast to TV** can launch host GNOME Network Displays cleanly:
+Smart Connect also ships a self-contained **Flatpak** (`dev.smartconnect.Linux`, `org.gnome.Platform//50`) bundling `wl-clipboard`, `avahi` tools (`gdbm`), `xkbcli`, Bluetooth access, Flathub `--runtime-repo`, and host-tool + `fusermount3` wrappers so **Gallery**, **Phone storage mount**, **Hotspot**, **PC Lock**, **firewall setup**, **Start at login**, and **Cast to TV** work seamlessly:
 
 ```sh
-curl -fsSLO https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.4.0/Smart_Connect-0.4.0-x86_64.flatpak
-echo "b5a83c1e44c36d6f94fd8f9dfbb1f96713ef3b459fd4869fa4dfd9d478bd8b7a  Smart_Connect-0.4.0-x86_64.flatpak" | sha256sum -c -
-flatpak install --user ./Smart_Connect-0.4.0-x86_64.flatpak
+curl -fsSLO https://github.com/Lalitmukesh69/smartconnect-Linux/releases/download/v0.6.0/Smart_Connect-0.5.0-x86_64.flatpak
+echo "21a7962d5037fe406bda0f0338ba0833c74d5c2c9479317aae9d9145ab12c826  Smart_Connect-0.5.0-x86_64.flatpak" | sha256sum -c -
+flatpak install --user ./Smart_Connect-0.5.0-x86_64.flatpak
 flatpak run dev.smartconnect.Linux
 ```
 
-Open TCP port `52020` and mDNS (`5353/udp`) in your host firewall so your phone can discover and connect to the Flatpak session. See [docs/installation.md#flatpak](docs/installation.md#flatpak) for Flatpak sandbox capabilities and caveats (`fusermount3` host FUSE phone mounts and compositor `wp_security_context_manager_v1` Cross Control limits).
+Open TCP port `52020` and mDNS (`5353/udp`) in your host firewall so your phone can discover and connect to the Flatpak session. See [docs/installation.md#flatpak](docs/installation.md#flatpak) for Flatpak sandbox capabilities and caveats (wlroots/niri `wp_security_context_manager_v1` Cross Control limits and `qs` quick-reply popup).
 
 - **Fedora 44 RPM (`v0.4.0`):**
   ```sh
@@ -165,7 +165,7 @@ Open TCP port `52020` and mDNS (`5353/udp`) in your host firewall so your phone 
 - **Local Flatpak** (requires `flatpak-builder`, `podman`, or `docker`):
   ```sh
   ./packaging/flatpak/make-flatpak.sh
-  flatpak install --user dist/Smart_Connect-0.5.0-x86_64.flatpak
+  flatpak install --user dist/Smart_Connect-0.6.0-x86_64.flatpak
   flatpak run dev.smartconnect.Linux
   ```
 - **Local Debian / Ubuntu `.deb`** (requires `podman` or `docker`):
@@ -196,6 +196,7 @@ Open TCP port `52020` and mDNS (`5353/udp`) in your host firewall so your phone 
 
 ## Documentation
 
+- [Release notes (`v0.6.0`)](docs/releases/v0.6.0.md): In-app Gallery & media viewer, Files & storage Settings tab, Flatpak host/FUSE parity, Arch runtime defaults, and checksums.
 - [Release notes (`v0.5.0`)](docs/releases/v0.5.0.md): Wired zero-BLE USB connectivity, transport-aware failover, helper alignment, clean GUI shutdown, and checksums.
 - [Release notes (`v0.4.0`)](docs/releases/v0.4.0.md): Cast to TV details, RAM Before vs After benchmarks, bug fixes, and checksums.
 - [Installation guide](docs/installation.md): Arch, Fedora, Ubuntu, Debian, and Flatpak packages, systemd user unit, and firewall rules.
