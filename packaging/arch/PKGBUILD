@@ -10,7 +10,7 @@ pkgver=0.6.0
 pkgrel=1
 pkgdesc='Unofficial Linux peer for the Motorola Smart Connect phone app'
 url='https://github.com/Lalitmukesh69/smartconnect-Linux'
-arch=('x86_64')
+arch=('x86_64' 'aarch64')
 license=('GPL-3.0-or-later')
 depends=('avahi' 'bluez' 'dbus' 'fuse3' 'glib2' 'glibc' 'gst-libav'
          'gst-plugin-pipewire' 'gst-plugins-bad' 'gst-plugins-bad-libs'
